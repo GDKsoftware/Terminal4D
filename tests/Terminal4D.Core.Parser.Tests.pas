@@ -1,0 +1,544 @@
+unit Terminal4D.Core.Parser.Tests;
+
+{$SCOPEDENUMS ON}
+
+interface
+
+uses
+  DUnitX.TestFramework,
+  Terminal4D.Core.Defines,
+  Terminal4D.Core.ScreenBuffer,
+  Terminal4D.Core.Emulator,
+  Terminal4D.Core.Parser;
+
+type
+  [TestFixture]
+  TTermParserTests = class
+  private const
+    Esc = #27;
+    Rows = 5;
+    Cols = 10;
+
+  private
+    FEmulator: TTermEmulator;
+    FParser: TTermParser;
+
+    function Buffer: TTermScreenBuffer;
+    function CellText(const Row: Integer; const Col: Integer): string;
+    function CellStyle(const Row: Integer; const Col: Integer): TTermCellStyle;
+
+  public
+    [Setup]
+    procedure Setup;
+
+    [TearDown]
+    procedure TearDown;
+
+    [Test]
+    procedure Process_PlainText_WritesToBuffer;
+
+    [Test]
+    procedure Process_CrLf_MovesCursorToStartOfNextLine;
+
+    [Test]
+    procedure Process_Backspace_MovesCursorLeft;
+
+    [Test]
+    procedure Process_CursorPosition_MovesCursorOneBased;
+
+    [Test]
+    procedure Process_CursorUpBeyondTop_ClampsAtTopRow;
+
+    [Test]
+    procedure Process_CursorForward_MovesCursorRight;
+
+    [Test]
+    procedure Process_CursorHorizontalAbsolute_MovesToColumn;
+
+    [Test]
+    procedure Process_EraseEntireLine_ClearsRow;
+
+    [Test]
+    procedure Process_EraseDisplayAll_ClearsBuffer;
+
+    [Test]
+    procedure Process_SgrRed_SetsIndexedForeground;
+
+    [Test]
+    procedure Process_SgrReset_RestoresDefaultStyle;
+
+    [Test]
+    procedure Process_Sgr256Color_SetsIndexedForeground;
+
+    [Test]
+    procedure Process_SgrTrueColor_SetsRGBForeground;
+
+    [Test]
+    procedure Process_OscTitleSequence_IsIgnored;
+
+    [Test]
+    procedure Process_OscWithStringTerminator_IsIgnored;
+
+    [Test]
+    procedure Process_CharsetDesignation_IsIgnored;
+
+    [Test]
+    procedure Process_SplitAcrossCalls_ParsesSequenceCorrectly;
+
+    [Test]
+    procedure Process_AlternateScreen_SwitchesAndRestores;
+
+    [Test]
+    procedure Process_HideCursor_ClearsCursorVisible;
+
+    [Test]
+    procedure Process_ScrollRegionAndLineFeed_ScrollsRegionOnly;
+
+    [Test]
+    procedure Process_InsertLine_ShiftsRowsDown;
+
+    [Test]
+    procedure Process_DeleteChars_ShiftsCellsLeft;
+
+    [Test]
+    procedure Process_SaveAndRestoreCursor_ReturnsToSavedPosition;
+
+    [Test]
+    procedure Process_ReverseIndexAtTop_ScrollsDown;
+
+    [Test]
+    procedure Process_DeviceStatusReport_RespondsWithCursorPosition;
+
+    [Test]
+    procedure Process_BracketedPasteEnable_SetsFlag;
+
+    [Test]
+    procedure Process_OscBackgroundQueryWithBell_RespondsWithColor;
+
+    [Test]
+    procedure Process_OscForegroundQueryWithStringTerminator_RespondsWithColor;
+
+    [Test]
+    procedure Process_OscColorQueryWithoutHandler_SendsNoResponse;
+
+    [Test]
+    procedure Process_ColorSchemeQuery_ReportsDarkScheme;
+
+    [Test]
+    procedure SetColorScheme_WithNotifyEnabled_SendsUnsolicitedReport;
+
+    [Test]
+    procedure SetColorScheme_WithoutNotify_SendsNothing;
+
+    [Test]
+    procedure Process_OversizedCsiSequence_IsDiscarded;
+
+    [Test]
+    procedure Process_HugeCursorForward_ClampsAtLastColumn;
+
+    [Test]
+    procedure Process_HugeScrollUpCount_ScrollsRegionOnce;
+
+    [Test]
+    procedure Process_Sgr256ColorOutOfRange_IsIgnored;
+
+    [Test]
+    procedure Process_SgrTrueColorOutOfRange_IsIgnored;
+  end;
+
+implementation
+
+uses
+  System.SysUtils;
+
+procedure TTermParserTests.Setup;
+begin
+  FEmulator := TTermEmulator.Create(TTermSize.Create(Rows, Cols));
+  FParser := TTermParser.Create(FEmulator);
+end;
+
+procedure TTermParserTests.TearDown;
+begin
+  FParser.Free;
+  FParser := nil;
+  FEmulator.Free;
+  FEmulator := nil;
+end;
+
+function TTermParserTests.Buffer: TTermScreenBuffer;
+begin
+  Result := FEmulator.ActiveBuffer;
+end;
+
+function TTermParserTests.CellText(const Row: Integer; const Col: Integer): string;
+begin
+  Result := Buffer.GetCell(TTermPosition.Create(Row, Col)).Text;
+end;
+
+function TTermParserTests.CellStyle(const Row: Integer; const Col: Integer): TTermCellStyle;
+begin
+  Result := Buffer.GetCell(TTermPosition.Create(Row, Col)).Style;
+end;
+
+procedure TTermParserTests.Process_PlainText_WritesToBuffer;
+begin
+  FParser.Process('Hi');
+
+  Assert.AreEqual('H', CellText(0, 0));
+  Assert.AreEqual('i', CellText(0, 1));
+end;
+
+procedure TTermParserTests.Process_CrLf_MovesCursorToStartOfNextLine;
+begin
+  FParser.Process('AB'#13#10'C');
+
+  Assert.AreEqual('C', CellText(1, 0));
+  Assert.AreEqual(1, Buffer.Cursor.Row);
+  Assert.AreEqual(1, Buffer.Cursor.Col);
+end;
+
+procedure TTermParserTests.Process_Backspace_MovesCursorLeft;
+begin
+  FParser.Process('AB'#8);
+
+  Assert.AreEqual(1, Buffer.Cursor.Col);
+end;
+
+procedure TTermParserTests.Process_CursorPosition_MovesCursorOneBased;
+begin
+  FParser.Process(Esc + '[3;5H');
+
+  Assert.AreEqual(2, Buffer.Cursor.Row);
+  Assert.AreEqual(4, Buffer.Cursor.Col);
+end;
+
+procedure TTermParserTests.Process_CursorUpBeyondTop_ClampsAtTopRow;
+begin
+  FParser.Process(Esc + '[10A');
+
+  Assert.AreEqual(0, Buffer.Cursor.Row);
+end;
+
+procedure TTermParserTests.Process_CursorForward_MovesCursorRight;
+begin
+  FParser.Process(Esc + '[3C');
+
+  Assert.AreEqual(3, Buffer.Cursor.Col);
+end;
+
+procedure TTermParserTests.Process_CursorHorizontalAbsolute_MovesToColumn;
+begin
+  FParser.Process(Esc + '[5G');
+
+  Assert.AreEqual(4, Buffer.Cursor.Col);
+end;
+
+procedure TTermParserTests.Process_EraseEntireLine_ClearsRow;
+begin
+  FParser.Process('ABCDE' + Esc + '[2K');
+
+  Assert.AreEqual('', CellText(0, 0));
+  Assert.AreEqual('', CellText(0, 4));
+end;
+
+procedure TTermParserTests.Process_EraseDisplayAll_ClearsBuffer;
+begin
+  FParser.Process('ABC'#13#10'DEF' + Esc + '[2J');
+
+  Assert.AreEqual('', CellText(0, 0));
+  Assert.AreEqual('', CellText(1, 0));
+end;
+
+procedure TTermParserTests.Process_SgrRed_SetsIndexedForeground;
+begin
+  FParser.Process(Esc + '[31mA');
+
+  Assert.IsTrue(CellStyle(0, 0).Foreground = TTermColor.CreateIndexed(1));
+end;
+
+procedure TTermParserTests.Process_SgrReset_RestoresDefaultStyle;
+begin
+  FParser.Process(Esc + '[1;31m' + Esc + '[0mA');
+
+  Assert.IsTrue(CellStyle(0, 0).Foreground = TTermColor.CreateDefault);
+  Assert.IsTrue(CellStyle(0, 0).Attributes = []);
+end;
+
+procedure TTermParserTests.Process_Sgr256Color_SetsIndexedForeground;
+begin
+  FParser.Process(Esc + '[38;5;196mA');
+
+  Assert.IsTrue(CellStyle(0, 0).Foreground = TTermColor.CreateIndexed(196));
+end;
+
+procedure TTermParserTests.Process_SgrTrueColor_SetsRGBForeground;
+begin
+  FParser.Process(Esc + '[38;2;255;128;0mA');
+
+  Assert.IsTrue(CellStyle(0, 0).Foreground = TTermColor.CreateRGB(255, 128, 0));
+end;
+
+procedure TTermParserTests.Process_OscTitleSequence_IsIgnored;
+begin
+  FParser.Process(Esc + ']0;window title'#7'A');
+
+  Assert.AreEqual('A', CellText(0, 0));
+end;
+
+procedure TTermParserTests.Process_OscWithStringTerminator_IsIgnored;
+begin
+  FParser.Process(Esc + ']0;title' + Esc + '\A');
+
+  Assert.AreEqual('A', CellText(0, 0));
+end;
+
+procedure TTermParserTests.Process_CharsetDesignation_IsIgnored;
+begin
+  FParser.Process(Esc + '(0A');
+
+  Assert.AreEqual('A', CellText(0, 0));
+end;
+
+procedure TTermParserTests.Process_SplitAcrossCalls_ParsesSequenceCorrectly;
+begin
+  FParser.Process(Esc + '[3');
+  FParser.Process('1mA');
+
+  Assert.IsTrue(CellStyle(0, 0).Foreground = TTermColor.CreateIndexed(1));
+end;
+
+procedure TTermParserTests.Process_AlternateScreen_SwitchesAndRestores;
+begin
+  FParser.Process('primary');
+  FParser.Process(Esc + '[?1049h');
+  Assert.IsTrue(FEmulator.UsingAlternate);
+  Assert.AreEqual('', CellText(0, 0), 'Alternate buffer starts empty');
+
+  FParser.Process(Esc + '[?1049l');
+  Assert.IsFalse(FEmulator.UsingAlternate);
+  Assert.AreEqual('p', CellText(0, 0), 'Primary content restored');
+end;
+
+procedure TTermParserTests.Process_HideCursor_ClearsCursorVisible;
+begin
+  FParser.Process(Esc + '[?25l');
+  Assert.IsFalse(FEmulator.CursorVisible);
+
+  FParser.Process(Esc + '[?25h');
+  Assert.IsTrue(FEmulator.CursorVisible);
+end;
+
+procedure TTermParserTests.Process_ScrollRegionAndLineFeed_ScrollsRegionOnly;
+begin
+  FParser.Process(Esc + '[1;1HR0');
+  FParser.Process(Esc + '[2;1HR1');
+  FParser.Process(Esc + '[3;1HR2');
+
+  FParser.Process(Esc + '[2;3r');
+  FParser.Process(Esc + '[3;1H');
+  FParser.Process(#10);
+
+  Assert.AreEqual('R', CellText(0, 0), 'Row above region unchanged');
+  Assert.AreEqual('R', CellText(1, 0), 'Region scrolled');
+  Assert.AreEqual('2', CellText(1, 1));
+end;
+
+procedure TTermParserTests.Process_InsertLine_ShiftsRowsDown;
+begin
+  FParser.Process(Esc + '[1;1HAA');
+  FParser.Process(Esc + '[2;1HBB');
+  FParser.Process(Esc + '[1;1H');
+  FParser.Process(Esc + '[L');
+
+  Assert.AreEqual('', CellText(0, 0));
+  Assert.AreEqual('A', CellText(1, 0));
+  Assert.AreEqual('B', CellText(2, 0));
+end;
+
+procedure TTermParserTests.Process_DeleteChars_ShiftsCellsLeft;
+begin
+  FParser.Process('ABC');
+  FParser.Process(Esc + '[1;1H');
+  FParser.Process(Esc + '[P');
+
+  Assert.AreEqual('B', CellText(0, 0));
+  Assert.AreEqual('C', CellText(0, 1));
+end;
+
+procedure TTermParserTests.Process_SaveAndRestoreCursor_ReturnsToSavedPosition;
+begin
+  FParser.Process(Esc + '[2;3H');
+  FParser.Process(Esc + '7');
+  FParser.Process(Esc + '[5;5H');
+  FParser.Process(Esc + '8');
+
+  Assert.AreEqual(1, Buffer.Cursor.Row);
+  Assert.AreEqual(2, Buffer.Cursor.Col);
+end;
+
+procedure TTermParserTests.Process_ReverseIndexAtTop_ScrollsDown;
+begin
+  FParser.Process('TOP');
+  FParser.Process(Esc + '[1;1H');
+  FParser.Process(Esc + 'M');
+
+  Assert.AreEqual('', CellText(0, 0));
+  Assert.AreEqual('T', CellText(1, 0));
+end;
+
+procedure TTermParserTests.Process_DeviceStatusReport_RespondsWithCursorPosition;
+begin
+  var Response := '';
+  FParser.OnRespond := procedure(Data: string)
+    begin
+      Response := Data;
+    end;
+
+  FParser.Process(Esc + '[3;5H');
+  FParser.Process(Esc + '[6n');
+
+  Assert.AreEqual(Esc + '[3;5R', Response);
+end;
+
+procedure TTermParserTests.Process_OscBackgroundQueryWithBell_RespondsWithColor;
+begin
+  var Response := '';
+  FParser.OnRespond := procedure(Data: string)
+    begin
+      Response := Data;
+    end;
+  FParser.OnColorQuery := function(const ColorIndex: Integer; out Color: Cardinal): Boolean
+    begin
+      Color := $000C0C0C;
+      Result := (ColorIndex = 11);
+    end;
+
+  FParser.Process(Esc + ']11;?' + #7);
+
+  Assert.AreEqual(Esc + ']11;rgb:0c0c/0c0c/0c0c' + #7, Response);
+end;
+
+procedure TTermParserTests.Process_OscForegroundQueryWithStringTerminator_RespondsWithColor;
+begin
+  var Response := '';
+  FParser.OnRespond := procedure(Data: string)
+    begin
+      Response := Data;
+    end;
+  FParser.OnColorQuery := function(const ColorIndex: Integer; out Color: Cardinal): Boolean
+    begin
+      Color := $00332211;
+      Result := (ColorIndex = 10);
+    end;
+
+  FParser.Process(Esc + ']10;?' + Esc + '\');
+
+  Assert.AreEqual(Esc + ']10;rgb:1111/2222/3333' + Esc + '\', Response);
+end;
+
+procedure TTermParserTests.Process_OscColorQueryWithoutHandler_SendsNoResponse;
+begin
+  var Response := '';
+  FParser.OnRespond := procedure(Data: string)
+    begin
+      Response := Data;
+    end;
+
+  FParser.Process(Esc + ']11;?' + #7);
+
+  Assert.AreEqual('', Response);
+end;
+
+procedure TTermParserTests.Process_ColorSchemeQuery_ReportsDarkScheme;
+begin
+  var Response := '';
+  FParser.OnRespond := procedure(Data: string)
+    begin
+      Response := Data;
+    end;
+
+  FParser.Process(Esc + '[?996n');
+
+  Assert.AreEqual(Esc + '[?997;1n', Response);
+end;
+
+procedure TTermParserTests.SetColorScheme_WithNotifyEnabled_SendsUnsolicitedReport;
+begin
+  var Response := '';
+  FParser.OnRespond := procedure(Data: string)
+    begin
+      Response := Data;
+    end;
+
+  FParser.Process(Esc + '[?2031h');
+  FParser.SetColorScheme(False);
+
+  Assert.AreEqual(Esc + '[?997;2n', Response);
+  Assert.IsFalse(FParser.ColorSchemeIsDark);
+end;
+
+procedure TTermParserTests.SetColorScheme_WithoutNotify_SendsNothing;
+begin
+  var Response := '';
+  FParser.OnRespond := procedure(Data: string)
+    begin
+      Response := Data;
+    end;
+
+  FParser.SetColorScheme(False);
+
+  Assert.AreEqual('', Response);
+  Assert.IsFalse(FParser.ColorSchemeIsDark);
+end;
+
+procedure TTermParserTests.Process_BracketedPasteEnable_SetsFlag;
+begin
+  FParser.Process(Esc + '[?2004h');
+
+  Assert.IsTrue(FParser.BracketedPaste);
+end;
+
+procedure TTermParserTests.Process_OversizedCsiSequence_IsDiscarded;
+begin
+  const OversizedParams = StringOfChar('1', 10000);
+  const Sequence = Format('%s[%smA', [Esc, OversizedParams]);
+
+  FParser.Process(Sequence);
+
+  Assert.AreEqual('A', CellText(0, 0));
+  Assert.IsTrue(CellStyle(0, 0).Foreground = TTermColor.CreateDefault);
+end;
+
+procedure TTermParserTests.Process_HugeCursorForward_ClampsAtLastColumn;
+begin
+  FParser.Process(Esc + '[2147483647C');
+
+  Assert.AreEqual(Cols - 1, Buffer.Cursor.Col);
+end;
+
+procedure TTermParserTests.Process_HugeScrollUpCount_ScrollsRegionOnce;
+begin
+  FParser.Process('A');
+
+  FParser.Process(Esc + '[999999999S');
+
+  Assert.AreEqual('', CellText(0, 0));
+  Assert.AreEqual(Rows, Buffer.ScrollbackCount);
+end;
+
+procedure TTermParserTests.Process_Sgr256ColorOutOfRange_IsIgnored;
+begin
+  FParser.Process(Esc + '[38;5;300mA');
+
+  Assert.IsTrue(CellStyle(0, 0).Foreground = TTermColor.CreateDefault);
+end;
+
+procedure TTermParserTests.Process_SgrTrueColorOutOfRange_IsIgnored;
+begin
+  FParser.Process(Esc + '[38;2;256;0;0;1mA');
+
+  Assert.IsTrue(CellStyle(0, 0).Foreground = TTermColor.CreateDefault);
+  Assert.IsTrue(TTermAttribute.Bold in CellStyle(0, 0).Attributes);
+end;
+
+end.

@@ -1,0 +1,35 @@
+# DPM package spec file
+min dpm client version: 1.0.0
+metadata:
+  id: GDK.Terminal4D
+  version: 1.0.0
+  description: 'Terminal emulator control for Delphi VCL: hosts a console program through the Windows Pseudo Console (ConPTY) and renders its VT/ANSI output. No external libraries.'
+  authors:
+    - GDK Software
+  projectUrl: https://github.com/GDKsoftware/Terminal4D
+  repositoryUrl: https://github.com/GDKsoftware/Terminal4D
+  repositoryCommit: '#HASH#'
+  license: MIT
+  copyright: GDK Software
+  tags:
+    - terminal
+    - terminal-emulator
+    - conpty
+    - vt100
+    - ansi
+    - vcl
+  readme: README.md
+targetPlatforms:
+  - compiler from: delphi13.0
+    compiler to: delphi13.0
+    platforms:
+      - win32
+      - win64
+templates:
+  - name: default
+    source:
+      - src: ./src/*.pas
+      - src: ./packages/Terminal4D.dpk
+      - src: ./packages/Terminal4D.dproj
+    build:
+      - project: ./packages/Terminal4D.dproj

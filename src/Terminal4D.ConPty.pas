@@ -1,0 +1,422 @@
+unit Terminal4D.ConPty;
+
+{$SCOPEDENUMS ON}
+
+interface
+
+uses
+  System.SysUtils,
+  System.Classes,
+  Winapi.Windows,
+  Terminal4D.Core.Defines;
+
+type
+  ETermConPty = class(ETerminal4D);
+  ETermConPtyUnavailable = class(ETermConPty);
+
+  TTermDataEvent = reference to procedure(const Data: TBytes);
+  TTermExitEvent = reference to procedure(const ExitCode: Cardinal);
+
+  TTermReaderThread = class(TThread)
+  private
+    FSource: THandle;
+    FOnData: TTermDataEvent;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(const Source: THandle; const OnData: TTermDataEvent);
+  end;
+
+  TTermExitThread = class(TThread)
+  private
+    FProcess: THandle;
+    FOnExit: TProc;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(const Process: THandle; const OnExit: TProc);
+  end;
+
+  TTermConPty = class
+  private
+    FConsole: THandle;
+    FInputWrite: THandle;
+    FOutputRead: THandle;
+    FChildInputRead: THandle;
+    FChildOutputWrite: THandle;
+    FProcess: TProcessInformation;
+    FAttributeList: PProcThreadAttributeList;
+    FReader: TTermReaderThread;
+    FExitMonitor: TTermExitThread;
+    FRunning: Boolean;
+    FExitNotified: Boolean;
+    FOnData: TTermDataEvent;
+    FOnExit: TTermExitEvent;
+
+    procedure CreatePipesAndConsole(const Cols: Integer; const Rows: Integer);
+    procedure SpawnProcess(const Command: string; const WorkingDir: string);
+    procedure StartReader;
+    procedure StartExitMonitor;
+    procedure ClosePseudoConsoleSideHandles;
+    procedure HandleReaderData(const Data: TBytes);
+    procedure NotifyExit;
+    procedure EnsureProcessTerminated;
+    procedure GuardAvailable;
+
+  public
+    constructor Create;
+    destructor Destroy; override;
+
+    class function IsAvailable: Boolean; static;
+
+    procedure Start(const Command: string; const Cols: Integer; const Rows: Integer; const WorkingDir: string = '');
+    procedure Write(const Data: TBytes);
+    procedure WriteText(const Text: string);
+    procedure Resize(const Cols: Integer; const Rows: Integer);
+    procedure Stop;
+
+    property Running: Boolean read FRunning;
+    property OnData: TTermDataEvent read FOnData write FOnData;
+    property OnExit: TTermExitEvent read FOnExit write FOnExit;
+  end;
+
+implementation
+
+const
+  ProcThreadAttributePseudoConsole = $00020016;
+
+function UpdateProcThreadAttributeRaw(lpAttributeList: PProcThreadAttributeList; dwFlags: DWORD;
+  Attribute: NativeUInt; lpValue: Pointer; cbSize: NativeUInt; lpPreviousValue: Pointer;
+  lpReturnSize: Pointer): BOOL; stdcall; external kernel32 name 'UpdateProcThreadAttribute';
+
+type
+  TStartupInfoExW = record
+    StartupInfo: TStartupInfo;
+    lpAttributeList: PProcThreadAttributeList;
+  end;
+
+  TCreatePseudoConsole = function(Size: DWORD; hInput: THandle; hOutput: THandle;
+    dwFlags: DWORD; out phPC: THandle): HRESULT; stdcall;
+  TResizePseudoConsole = function(hPC: THandle; Size: DWORD): HRESULT; stdcall;
+  TClosePseudoConsole = procedure(hPC: THandle); stdcall;
+
+var
+  GCreatePseudoConsole: TCreatePseudoConsole = nil;
+  GResizePseudoConsole: TResizePseudoConsole = nil;
+  GClosePseudoConsole: TClosePseudoConsole = nil;
+  GApiLoaded: Boolean = False;
+  GApiAvailable: Boolean = False;
+
+function LoadConPtyApi: Boolean;
+begin
+  if GApiLoaded then
+    Exit(GApiAvailable);
+
+  GApiLoaded := True;
+  const Module = GetModuleHandle(kernel32);
+  GCreatePseudoConsole := GetProcAddress(Module, 'CreatePseudoConsole');
+  GResizePseudoConsole := GetProcAddress(Module, 'ResizePseudoConsole');
+  GClosePseudoConsole := GetProcAddress(Module, 'ClosePseudoConsole');
+  GApiAvailable := (Assigned(GCreatePseudoConsole) and Assigned(GResizePseudoConsole) and Assigned(GClosePseudoConsole));
+  Result := GApiAvailable;
+end;
+
+function PackCoord(const Cols: Integer; const Rows: Integer): DWORD;
+begin
+  Result := (DWORD(Cols) and $FFFF) or (DWORD(Rows) shl 16);
+end;
+
+{ TTermReaderThread }
+
+constructor TTermReaderThread.Create(const Source: THandle; const OnData: TTermDataEvent);
+begin
+  inherited Create(False);
+  FSource := Source;
+  FOnData := OnData;
+end;
+
+procedure TTermReaderThread.Execute;
+begin
+  const BufferSize: DWORD = 4096;
+  var Buffer: TBytes;
+  SetLength(Buffer, BufferSize);
+  while not Terminated do
+  begin
+    var BytesRead: DWORD := 0;
+    var Ok := ReadFile(FSource, Buffer[0], BufferSize, BytesRead, nil);
+    var HasData := (Ok and (BytesRead > 0));
+    if not HasData then
+      Break;
+
+    const ChunkSize = Integer(BytesRead);
+    var Chunk: TBytes;
+    SetLength(Chunk, ChunkSize);
+    Move(Buffer[0], Chunk[0], ChunkSize);
+    if Assigned(FOnData) then
+      FOnData(Chunk);
+  end;
+end;
+
+{ TTermExitThread }
+
+constructor TTermExitThread.Create(const Process: THandle; const OnExit: TProc);
+begin
+  inherited Create(False);
+  FProcess := Process;
+  FOnExit := OnExit;
+end;
+
+procedure TTermExitThread.Execute;
+begin
+  WaitForSingleObject(FProcess, INFINITE);
+  if Assigned(FOnExit) then
+    FOnExit();
+end;
+
+{ TTermConPty }
+
+constructor TTermConPty.Create;
+begin
+  inherited Create;
+  FConsole := 0;
+  FInputWrite := INVALID_HANDLE_VALUE;
+  FOutputRead := INVALID_HANDLE_VALUE;
+  FRunning := False;
+end;
+
+destructor TTermConPty.Destroy;
+begin
+  Stop;
+  inherited Destroy;
+end;
+
+class function TTermConPty.IsAvailable: Boolean;
+begin
+  Result := LoadConPtyApi;
+end;
+
+procedure TTermConPty.GuardAvailable;
+begin
+  if not LoadConPtyApi then
+    raise ETermConPtyUnavailable.Create('The Windows Pseudo Console (ConPTY) API is not available on this system');
+end;
+
+procedure TTermConPty.Start(const Command: string; const Cols: Integer; const Rows: Integer; const WorkingDir: string);
+begin
+  GuardAvailable;
+  if FRunning then
+    raise ETermConPty.Create('ConPTY session is already running');
+
+  CreatePipesAndConsole(Cols, Rows);
+  SpawnProcess(Command, WorkingDir);
+  ClosePseudoConsoleSideHandles;
+  FRunning := True;
+  FExitNotified := False;
+  StartReader;
+  StartExitMonitor;
+end;
+
+procedure TTermConPty.CreatePipesAndConsole(const Cols: Integer; const Rows: Integer);
+begin
+  var InputCreated := CreatePipe(FChildInputRead, FInputWrite, nil, 0);
+  var OutputCreated := CreatePipe(FOutputRead, FChildOutputWrite, nil, 0);
+  var PipesCreated := (InputCreated and OutputCreated);
+  if not PipesCreated then
+    raise ETermConPty.Create('Failed to create ConPTY communication pipes');
+
+  var Created := GCreatePseudoConsole(PackCoord(Cols, Rows), FChildInputRead, FChildOutputWrite, 0, FConsole);
+  var Succeeded := (Created = S_OK);
+  if not Succeeded then
+    raise ETermConPty.CreateFmt('CreatePseudoConsole failed with HRESULT 0x%.8x', [Created]);
+end;
+
+procedure TTermConPty.SpawnProcess(const Command: string; const WorkingDir: string);
+begin
+  var AttributeSize: NativeUInt := 0;
+  InitializeProcThreadAttributeList(nil, 1, 0, AttributeSize);
+  FAttributeList := AllocMem(NativeInt(AttributeSize));
+
+  var ListReady := InitializeProcThreadAttributeList(FAttributeList, 1, 0, AttributeSize);
+  if not ListReady then
+    raise ETermConPty.Create('Failed to initialize process attribute list');
+
+  var Updated := UpdateProcThreadAttributeRaw(FAttributeList, 0, ProcThreadAttributePseudoConsole,
+    Pointer(FConsole), SizeOf(FConsole), nil, nil);
+  if not Updated then
+    raise ETermConPty.CreateFmt('Failed to attach pseudo console to process attributes (error %d)', [GetLastError]);
+
+  var StartupInfo := System.Default(TStartupInfoExW);
+  StartupInfo.StartupInfo.cb := SizeOf(TStartupInfoExW);
+  StartupInfo.lpAttributeList := FAttributeList;
+
+  var CommandLine := Command;
+  UniqueString(CommandLine);
+
+  var WorkingDirPtr: PChar := nil;
+  var HasWorkingDir := (not WorkingDir.IsEmpty);
+  if HasWorkingDir then
+    WorkingDirPtr := PChar(WorkingDir);
+
+  var Spawned := CreateProcess(nil, PChar(CommandLine), nil, nil, False,
+    EXTENDED_STARTUPINFO_PRESENT, nil, WorkingDirPtr,
+    StartupInfo.StartupInfo, FProcess);
+  if not Spawned then
+    raise ETermConPty.CreateFmt('CreateProcess failed for "%s" (error %d)', [Command, GetLastError]);
+end;
+
+procedure TTermConPty.ClosePseudoConsoleSideHandles;
+begin
+  if FChildInputRead <> 0 then
+  begin
+    CloseHandle(FChildInputRead);
+    FChildInputRead := 0;
+  end;
+
+  if FChildOutputWrite <> 0 then
+  begin
+    CloseHandle(FChildOutputWrite);
+    FChildOutputWrite := 0;
+  end;
+
+  if FProcess.hThread <> 0 then
+  begin
+    CloseHandle(FProcess.hThread);
+    FProcess.hThread := 0;
+  end;
+end;
+
+procedure TTermConPty.StartReader;
+begin
+  FReader := TTermReaderThread.Create(FOutputRead,
+    procedure(const Data: TBytes)
+    begin
+      HandleReaderData(Data);
+    end);
+end;
+
+procedure TTermConPty.StartExitMonitor;
+begin
+  FExitMonitor := TTermExitThread.Create(FProcess.hProcess,
+    procedure
+    begin
+      NotifyExit;
+    end);
+end;
+
+procedure TTermConPty.HandleReaderData(const Data: TBytes);
+begin
+  if Assigned(FOnData) then
+    FOnData(Data);
+end;
+
+procedure TTermConPty.NotifyExit;
+begin
+  if FExitNotified then
+    Exit;
+  FExitNotified := True;
+  FRunning := False;
+
+  var ExitCode: DWORD := 0;
+  GetExitCodeProcess(FProcess.hProcess, ExitCode);
+  if Assigned(FOnExit) then
+    FOnExit(ExitCode);
+end;
+
+procedure TTermConPty.EnsureProcessTerminated;
+begin
+  var HasProcess := (FProcess.hProcess <> 0);
+  if not HasProcess then
+    Exit;
+
+  var StillRunning := (WaitForSingleObject(FProcess.hProcess, 2000) <> WAIT_OBJECT_0);
+  if StillRunning then
+    TerminateProcess(FProcess.hProcess, 0);
+end;
+
+procedure TTermConPty.Write(const Data: TBytes);
+begin
+  var HasData := (Length(Data) > 0);
+  if (not FRunning) or (not HasData) then
+    Exit;
+
+  // A single WriteFile may write only part of the buffer once the pipe
+  // buffer fills up (large pastes); keep writing until everything is out.
+  var Offset := 0;
+  while Offset < Length(Data) do
+  begin
+    var BytesWritten: DWORD := 0;
+    const BytesToWrite = DWORD(Length(Data) - Offset);
+    var Written := WriteFile(FInputWrite, Data[Offset], BytesToWrite, BytesWritten, nil);
+    if (not Written) or (BytesWritten = 0) then
+      Exit;
+
+    Inc(Offset, BytesWritten);
+  end;
+end;
+
+procedure TTermConPty.WriteText(const Text: string);
+begin
+  Write(TEncoding.UTF8.GetBytes(Text));
+end;
+
+procedure TTermConPty.Resize(const Cols: Integer; const Rows: Integer);
+begin
+  var HasConsole := (FConsole <> 0);
+  if HasConsole then
+    GResizePseudoConsole(FConsole, PackCoord(Cols, Rows));
+end;
+
+procedure TTermConPty.Stop;
+begin
+  if FConsole <> 0 then
+  begin
+    GClosePseudoConsole(FConsole);
+    FConsole := 0;
+  end;
+
+  ClosePseudoConsoleSideHandles;
+  EnsureProcessTerminated;
+
+  if Assigned(FReader) then
+  begin
+    FReader.WaitFor;
+    FReader.Free;
+    FReader := nil;
+  end;
+
+  if Assigned(FExitMonitor) then
+  begin
+    FExitMonitor.WaitFor;
+    FExitMonitor.Free;
+    FExitMonitor := nil;
+  end;
+
+  if FProcess.hProcess <> 0 then
+  begin
+    CloseHandle(FProcess.hProcess);
+    FProcess.hProcess := 0;
+  end;
+
+  if Assigned(FAttributeList) then
+  begin
+    DeleteProcThreadAttributeList(FAttributeList);
+    FreeMem(FAttributeList);
+    FAttributeList := nil;
+  end;
+
+  if FInputWrite <> INVALID_HANDLE_VALUE then
+  begin
+    CloseHandle(FInputWrite);
+    FInputWrite := INVALID_HANDLE_VALUE;
+  end;
+
+  if FOutputRead <> INVALID_HANDLE_VALUE then
+  begin
+    CloseHandle(FOutputRead);
+    FOutputRead := INVALID_HANDLE_VALUE;
+  end;
+
+  FRunning := False;
+end;
+
+end.

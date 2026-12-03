@@ -1,0 +1,792 @@
+unit Terminal4D.Vcl.TerminalControl;
+
+{$SCOPEDENUMS ON}
+
+interface
+
+uses
+  System.Classes,
+  System.SysUtils,
+  System.Types,
+  System.Math,
+  System.Generics.Collections,
+  Winapi.Windows,
+  Winapi.Messages,
+  Vcl.Controls,
+  Vcl.Graphics,
+  Terminal4D.Core.Defines,
+  Terminal4D.Core.ScreenBuffer,
+  Terminal4D.Core.Emulator,
+  Terminal4D.Core.Parser,
+  Terminal4D.Core.Utf8Decoder,
+  Terminal4D.ConPty;
+
+type
+  TTerminal4DControl = class(TCustomControl)
+  private
+    FEmulator: TTermEmulator;
+    FParser: TTermParser;
+    FConPty: TTermConPty;
+    FDecoder: TTermUtf8Decoder;
+    FCharWidth: Integer;
+    FCharHeight: Integer;
+    FScrollOffset: Integer;
+    FSelectionActive: Boolean;
+    FHasSelection: Boolean;
+    FSelectionAnchor: TTermPosition;
+    FSelectionEnd: TTermPosition;
+    FOnTerminated: TNotifyEvent;
+    FGlyphKnown: TDictionary<string, Boolean>;
+    FGlyphProbe: TBitmap;
+
+    function PrimaryFontHasGlyphs(const Text: string): Boolean;
+    procedure UpdateMetrics;
+    function VisibleCols: Integer;
+    function VisibleRows: Integer;
+    procedure SyncSize;
+    procedure HandleIncoming(const Data: TBytes);
+    procedure HandleExit;
+    procedure SnapToBottom;
+    function TopVirtualRow: Integer;
+    function PositionFromPoint(const X: Integer; const Y: Integer): TTermPosition;
+    procedure NormalizeSelection(out StartPos: TTermPosition; out EndPos: TTermPosition);
+    function IsCellSelected(const VirtualRow: Integer; const Col: Integer): Boolean;
+    procedure CopySelection;
+    procedure PasteClipboard;
+    function HandleClipboardShortcut(const Key: Word; const Shift: TShiftState): Boolean;
+    function AppWantsMouse(const Shift: TShiftState): Boolean;
+    function MouseButtonCode(const Button: TMouseButton): Integer;
+    function ButtonCodeFromShift(const Shift: TShiftState): Integer;
+    procedure ReportMouse(const ButtonCode: Integer; const X: Integer; const Y: Integer; const Pressed: Boolean; const Motion: Boolean);
+    procedure AdjustFontSize(const Delta: Integer);
+    function GetFontSize: Integer;
+    procedure SetFontSize(const Value: Integer);
+    procedure PaintBackground;
+    procedure PaintCells;
+    procedure PaintCursor;
+    procedure ApplyFontStyle(const Cell: TTermCell);
+    procedure WMGetDlgCode(var Message: TWMGetDlgCode); message WM_GETDLGCODE;
+
+  protected
+    procedure Paint; override;
+    procedure Resize; override;
+    procedure KeyDown(var Key: Word; Shift: TShiftState); override;
+    procedure KeyPress(var Key: Char); override;
+    function DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean; override;
+    procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X: Integer; Y: Integer); override;
+    procedure MouseMove(Shift: TShiftState; X: Integer; Y: Integer); override;
+    procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X: Integer; Y: Integer); override;
+
+  public
+    constructor Create(AOwner: TComponent); override;
+    destructor Destroy; override;
+
+    procedure Start(const Command: string; const WorkingDir: string = '');
+    procedure Stop;
+    function Running: Boolean;
+    procedure SendToChild(const Text: string);
+
+    // Re-applies TTermPalette.Scheme: repaints with the new colors and reports
+    // the scheme change to the child application (DSR 997 when enabled).
+    procedure RefreshPalette;
+
+    property FontSize: Integer read GetFontSize write SetFontSize;
+    property OnTerminated: TNotifyEvent read FOnTerminated write FOnTerminated;
+  end;
+
+implementation
+
+uses
+  Vcl.Clipbrd,
+  Terminal4D.Vcl.Palette,
+  Terminal4D.Vcl.KeyMap;
+
+const
+  InitialCols = 80;
+  InitialRows = 25;
+  WheelLines = 3;
+  MinFontSize = 6;
+  MaxFontSize = 48;
+  FallbackFontName = 'Segoe UI Symbol';
+  MaxGlyphCacheEntries = 4096;
+
+constructor TTerminal4DControl.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner);
+  ControlStyle := ControlStyle + [csOpaque, csCaptureMouse, csDoubleClicks];
+  DoubleBuffered := True;
+  TabStop := True;
+  Font.Name := 'Cascadia Mono';
+  Font.Size := 12;
+  Font.Quality := fqClearTypeNatural;
+
+  FEmulator := TTermEmulator.Create(TTermSize.Create(InitialRows, InitialCols));
+  FParser := TTermParser.Create(FEmulator);
+  FParser.OnRespond := procedure(Data: string)
+    begin
+      SendToChild(Data);
+    end;
+  FParser.OnColorQuery := function(const ColorIndex: Integer; out QueryColor: Cardinal): Boolean
+    begin
+      case ColorIndex of
+        10: QueryColor := TTermPalette.ResolveForeground(TTermColor.CreateDefault);
+        11: QueryColor := TTermPalette.ResolveBackground(TTermColor.CreateDefault);
+      else
+        Exit(False);
+      end;
+      Result := True;
+    end;
+  RefreshPalette;
+  FDecoder := TTermUtf8Decoder.Create;
+  FGlyphKnown := TDictionary<string, Boolean>.Create;
+  FCharWidth := 8;
+  FCharHeight := 16;
+end;
+
+destructor TTerminal4DControl.Destroy;
+begin
+  Stop;
+  FGlyphProbe.Free;
+  FGlyphKnown.Free;
+  FDecoder.Free;
+  FParser.Free;
+  FEmulator.Free;
+  inherited Destroy;
+end;
+
+procedure TTerminal4DControl.Start(const Command: string; const WorkingDir: string);
+begin
+  if Assigned(FConPty) then
+    Stop;
+
+  UpdateMetrics;
+  SyncSize;
+
+  FConPty := TTermConPty.Create;
+  FConPty.OnData := procedure(const Data: TBytes)
+    begin
+      TThread.Queue(TThread.Current,
+        procedure
+        begin
+          HandleIncoming(Data);
+        end);
+    end;
+  FConPty.OnExit := procedure(const ExitCode: Cardinal)
+    begin
+      TThread.Queue(TThread.Current,
+        procedure
+        begin
+          HandleExit;
+        end);
+    end;
+  FConPty.Start(Command, VisibleCols, VisibleRows, WorkingDir);
+end;
+
+procedure TTerminal4DControl.Stop;
+begin
+  if Assigned(FConPty) then
+  begin
+    FConPty.Free;
+    FConPty := nil;
+  end;
+end;
+
+function TTerminal4DControl.Running: Boolean;
+begin
+  Result := (Assigned(FConPty) and FConPty.Running);
+end;
+
+procedure TTerminal4DControl.HandleIncoming(const Data: TBytes);
+begin
+  var Text := FDecoder.Feed(Data);
+  if Text = '' then
+    Exit;
+
+  var Before := FEmulator.ActiveBuffer.ScrollbackCount;
+  FParser.Process(Text);
+
+  var IsScrolledBack := (FScrollOffset > 0);
+  if IsScrolledBack then
+  begin
+    var Added := FEmulator.ActiveBuffer.ScrollbackCount - Before;
+    FScrollOffset := Min(FScrollOffset + Added, FEmulator.ActiveBuffer.ScrollbackCount);
+  end;
+
+  Invalidate;
+end;
+
+procedure TTerminal4DControl.HandleExit;
+begin
+  Invalidate;
+  if Assigned(FOnTerminated) then
+    FOnTerminated(Self);
+end;
+
+procedure TTerminal4DControl.SendToChild(const Text: string);
+begin
+  if Assigned(FConPty) and FConPty.Running then
+    FConPty.WriteText(Text);
+end;
+
+procedure TTerminal4DControl.SnapToBottom;
+begin
+  if FScrollOffset <> 0 then
+  begin
+    FScrollOffset := 0;
+    Invalidate;
+  end;
+end;
+
+function TTerminal4DControl.TopVirtualRow: Integer;
+begin
+  Result := FEmulator.ActiveBuffer.ScrollbackCount - FScrollOffset;
+end;
+
+procedure TTerminal4DControl.UpdateMetrics;
+begin
+  Canvas.Font := Font;
+  FCharWidth := Canvas.TextWidth('W');
+  FCharHeight := Canvas.TextHeight('Wg');
+  if FCharWidth < 1 then
+    FCharWidth := 8;
+  if FCharHeight < 1 then
+    FCharHeight := 16;
+end;
+
+function TTerminal4DControl.VisibleCols: Integer;
+begin
+  Result := Max(1, ClientWidth div FCharWidth);
+end;
+
+function TTerminal4DControl.VisibleRows: Integer;
+begin
+  Result := Max(1, ClientHeight div FCharHeight);
+end;
+
+procedure TTerminal4DControl.SyncSize;
+begin
+  var NewSize := TTermSize.Create(VisibleRows, VisibleCols);
+  FEmulator.Resize(NewSize);
+  if Assigned(FConPty) and FConPty.Running then
+    FConPty.Resize(NewSize.Cols, NewSize.Rows);
+end;
+
+procedure TTerminal4DControl.Resize;
+begin
+  inherited Resize;
+  if not (csDesigning in ComponentState) then
+  begin
+    UpdateMetrics;
+    SyncSize;
+    Invalidate;
+  end;
+end;
+
+procedure TTerminal4DControl.Paint;
+begin
+  PaintBackground;
+  PaintCells;
+  PaintCursor;
+end;
+
+procedure TTerminal4DControl.RefreshPalette;
+begin
+  Color := TColor(TTermPalette.ResolveBackground(TTermColor.CreateDefault));
+  FParser.SetColorScheme(TTermPalette.Scheme = TTermPaletteScheme.Dark);
+  Invalidate;
+end;
+
+procedure TTerminal4DControl.PaintBackground;
+begin
+  Canvas.Brush.Style := bsSolid;
+  Canvas.Brush.Color := TColor(TTermPalette.ResolveBackground(TTermColor.CreateDefault));
+  Canvas.FillRect(ClientRect);
+end;
+
+function BlendColorref(const AForeground: Cardinal; const ABackground: Cardinal;
+  const AForegroundWeight: Double): Cardinal;
+begin
+  var BackgroundWeight := 1 - AForegroundWeight;
+  var Red   := Round((AForeground and $FF) * AForegroundWeight + (ABackground and $FF) * BackgroundWeight);
+  var Green := Round(((AForeground shr 8) and $FF) * AForegroundWeight + ((ABackground shr 8) and $FF) * BackgroundWeight);
+  var Blue  := Round(((AForeground shr 16) and $FF) * AForegroundWeight + ((ABackground shr 16) and $FF) * BackgroundWeight);
+  Result := Cardinal(Red) or (Cardinal(Green) shl 8) or (Cardinal(Blue) shl 16);
+end;
+
+procedure TTerminal4DControl.PaintCells;
+begin
+  Canvas.Font := Font;
+  var Buffer := FEmulator.ActiveBuffer;
+  var Top := TopVirtualRow;
+  for var Row := 0 to Buffer.Size.Rows - 1 do
+  begin
+    var VirtualRow := Top + Row;
+    for var Col := 0 to Buffer.Size.Cols - 1 do
+    begin
+      var Cell := Buffer.VirtualCell(VirtualRow, Col);
+      if Cell.IsSpacer then
+        Continue;
+
+      var Foreground := TTermPalette.ResolveForeground(Cell.Style.Foreground);
+      var Background := TTermPalette.ResolveBackground(Cell.Style.Background);
+
+      var IsInverse := (TTermAttribute.Inverse in Cell.Style.Attributes);
+      var IsSelected := IsCellSelected(VirtualRow, Col);
+      var ShouldSwap := (IsInverse xor IsSelected);
+      if ShouldSwap then
+      begin
+        var Swap := Foreground;
+        Foreground := Background;
+        Background := Swap;
+      end;
+
+      // Faint (SGR 2) has no palette slot; fade the resolved foreground halfway
+      // toward its background so dim text reads as dim in both schemes.
+      if TTermAttribute.Faint in Cell.Style.Attributes then
+        Foreground := BlendColorref(Foreground, Background, 0.5);
+
+      var CellWidth := FCharWidth;
+      if Cell.Width = 2 then
+        CellWidth := FCharWidth * 2;
+
+      var Rect := TRect.Create(Col * FCharWidth, Row * FCharHeight,
+        Col * FCharWidth + CellWidth, Row * FCharHeight + FCharHeight);
+      Canvas.Brush.Style := bsSolid;
+      Canvas.Brush.Color := TColor(Background);
+      Canvas.FillRect(Rect);
+
+      var HasGlyph := (not Cell.IsEmpty);
+      var IsHidden := (TTermAttribute.Hidden in Cell.Style.Attributes);
+      if HasGlyph and not IsHidden then
+      begin
+        ApplyFontStyle(Cell);
+        Canvas.Font.Color := TColor(Foreground);
+        Canvas.Brush.Style := bsClear;
+
+        // Cascadia Mono misses several glyphs TUI apps rely on (e.g. U+23BF);
+        // GDI TextOut does no font fallback, so render those cells with a
+        // symbol font instead of a placeholder box.
+        var UseFallbackFont := not PrimaryFontHasGlyphs(Cell.Text);
+        if UseFallbackFont then
+          Canvas.Font.Name := FallbackFontName;
+
+        Canvas.TextOut(Rect.Left, Rect.Top, Cell.Text);
+
+        if UseFallbackFont then
+          Canvas.Font.Name := Font.Name;
+      end;
+    end;
+  end;
+end;
+
+function TTerminal4DControl.PrimaryFontHasGlyphs(const Text: string): Boolean;
+begin
+  if Text = '' then
+    Exit(True);
+
+  var AllAscii := True;
+  for var Ch in Text do
+    if Ch > #$007F then
+    begin
+      AllAscii := False;
+      Break;
+    end;
+  if AllAscii then
+    Exit(True);
+
+  if FGlyphKnown.TryGetValue(Text, Result) then
+    Exit;
+
+  if not Assigned(FGlyphProbe) then
+  begin
+    FGlyphProbe := TBitmap.Create;
+    FGlyphProbe.SetSize(4, 4);
+  end;
+
+  // TextWidth forces the font into the probe DC so GetGlyphIndicesW checks
+  // against the right typeface.
+  FGlyphProbe.Canvas.Font := Font;
+  FGlyphProbe.Canvas.TextWidth(' ');
+
+  var Indices: TArray<Word>;
+  SetLength(Indices, Length(Text));
+  var Converted := GetGlyphIndicesW(FGlyphProbe.Canvas.Handle, PChar(Text), Length(Text),
+    @Indices[0], GGI_MARK_NONEXISTING_GLYPHS);
+
+  Result := (Converted <> GDI_ERROR);
+  if Result then
+    for var Index in Indices do
+      if Index = $FFFF then
+      begin
+        Result := False;
+        Break;
+      end;
+
+  const IsCacheFull = (FGlyphKnown.Count >= MaxGlyphCacheEntries);
+  if IsCacheFull then
+    FGlyphKnown.Clear;
+  FGlyphKnown.Add(Text, Result);
+end;
+
+procedure TTerminal4DControl.ApplyFontStyle(const Cell: TTermCell);
+begin
+  var Styles: TFontStyles := [];
+  if TTermAttribute.Bold in Cell.Style.Attributes then
+    Include(Styles, fsBold);
+  if TTermAttribute.Italic in Cell.Style.Attributes then
+    Include(Styles, fsItalic);
+  if TTermAttribute.Underline in Cell.Style.Attributes then
+    Include(Styles, fsUnderline);
+  if TTermAttribute.StrikeThrough in Cell.Style.Attributes then
+    Include(Styles, fsStrikeOut);
+  Canvas.Font.Style := Styles;
+end;
+
+procedure TTerminal4DControl.PaintCursor;
+begin
+  if not FEmulator.CursorVisible then
+    Exit;
+  if not Focused then
+    Exit;
+  if FScrollOffset <> 0 then
+    Exit;
+
+  var Buffer := FEmulator.ActiveBuffer;
+  var Cursor := Buffer.Cursor;
+  var Rect := TRect.Create(Cursor.Col * FCharWidth, Cursor.Row * FCharHeight,
+    Cursor.Col * FCharWidth + FCharWidth, Cursor.Row * FCharHeight + FCharHeight);
+  Canvas.Brush.Style := bsSolid;
+  Canvas.Brush.Color := TColor(TTermPalette.ResolveForeground(TTermColor.CreateDefault));
+  Canvas.FillRect(Rect);
+
+  var Cell := Buffer.GetCell(Cursor);
+  if not Cell.IsEmpty then
+  begin
+    ApplyFontStyle(Cell);
+    Canvas.Font.Color := TColor(TTermPalette.ResolveBackground(TTermColor.CreateDefault));
+    Canvas.Brush.Style := bsClear;
+    Canvas.TextOut(Rect.Left, Rect.Top, Cell.Text);
+  end;
+end;
+
+procedure TTerminal4DControl.KeyDown(var Key: Word; Shift: TShiftState);
+begin
+  if HandleClipboardShortcut(Key, Shift) then
+  begin
+    Key := 0;
+    Exit;
+  end;
+
+  var Sequence := TTermKeyMap.TranslateKeyDown(Key, Shift);
+  if Sequence <> '' then
+  begin
+    SnapToBottom;
+    SendToChild(Sequence);
+    Key := 0;
+  end;
+end;
+
+procedure TTerminal4DControl.KeyPress(var Key: Char);
+begin
+  var IsControlChar := (Key < ' ');
+  if IsControlChar then
+    Exit;
+
+  SnapToBottom;
+  SendToChild(Key);
+  Key := #0;
+end;
+
+function TTerminal4DControl.HandleClipboardShortcut(const Key: Word; const Shift: TShiftState): Boolean;
+begin
+  // AltGr arrives as Ctrl+Alt; never treat those as clipboard shortcuts or
+  // keyboard layouts with AltGr combos would lose characters.
+  if ssAlt in Shift then
+    Exit(False);
+
+  var IsCopyCombo := ((ssCtrl in Shift) and (ssShift in Shift) and (Key = Ord('C')));
+  var IsCopySelection := ((ssCtrl in Shift) and (Key = Ord('C')) and FHasSelection);
+  var IsPasteCombo := ((ssCtrl in Shift) and (Key = Ord('V')));
+  var IsPasteInsert := ((ssShift in Shift) and (Key = VK_INSERT));
+
+  if IsCopyCombo or IsCopySelection then
+  begin
+    CopySelection;
+    FHasSelection := False;
+    Invalidate;
+    Exit(True);
+  end;
+
+  if IsPasteCombo or IsPasteInsert then
+  begin
+    PasteClipboard;
+    Exit(True);
+  end;
+
+  Result := False;
+end;
+
+function TTerminal4DControl.DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean;
+begin
+  var IsZoom := (ssCtrl in Shift);
+  if IsZoom then
+  begin
+    if WheelDelta > 0 then
+      AdjustFontSize(1)
+    else
+      AdjustFontSize(-1);
+    Exit(True);
+  end;
+
+  if AppWantsMouse(Shift) then
+  begin
+    var Point := ScreenToClient(MousePos);
+    var WheelCode := 65;
+    if WheelDelta > 0 then
+      WheelCode := 64;
+    var Notches := Max(1, Abs(WheelDelta) div 120);
+    for var Notch := 1 to Notches do
+    begin
+      ReportMouse(WheelCode, Point.X, Point.Y, True, False);
+    end;
+    Exit(True);
+  end;
+
+  var Maximum := FEmulator.ActiveBuffer.ScrollbackCount;
+  if WheelDelta > 0 then
+    FScrollOffset := Min(FScrollOffset + WheelLines, Maximum)
+  else
+    FScrollOffset := Max(FScrollOffset - WheelLines, 0);
+  Invalidate;
+  Result := True;
+end;
+
+function TTerminal4DControl.AppWantsMouse(const Shift: TShiftState): Boolean;
+begin
+  Result := (FParser.MouseReport and not (ssShift in Shift));
+end;
+
+function TTerminal4DControl.MouseButtonCode(const Button: TMouseButton): Integer;
+begin
+  case Button of
+    TMouseButton.mbLeft: Result := 0;
+    TMouseButton.mbMiddle: Result := 1;
+    TMouseButton.mbRight: Result := 2;
+  else
+    Result := 0;
+  end;
+end;
+
+function TTerminal4DControl.ButtonCodeFromShift(const Shift: TShiftState): Integer;
+begin
+  if ssLeft in Shift then
+    Result := 0
+  else if ssMiddle in Shift then
+    Result := 1
+  else if ssRight in Shift then
+    Result := 2
+  else
+    Result := 3;
+end;
+
+procedure TTerminal4DControl.ReportMouse(const ButtonCode: Integer; const X: Integer; const Y: Integer; const Pressed: Boolean; const Motion: Boolean);
+begin
+  var Col := EnsureRange(X div FCharWidth, 0, FEmulator.ActiveBuffer.Size.Cols - 1) + 1;
+  var Row := EnsureRange(Y div FCharHeight, 0, FEmulator.ActiveBuffer.Size.Rows - 1) + 1;
+
+  var Code := ButtonCode;
+  if Motion then
+    Code := Code + 32;
+
+  if FParser.MouseSgr then
+  begin
+    var Final := 'M';
+    if not Pressed then
+      Final := 'm';
+    SendToChild(Format('%s[<%d;%d;%d%s', [#27, Code, Col, Row, Final]));
+  end
+  else
+  begin
+    var LegacyCode := Code;
+    if not Pressed then
+      LegacyCode := 3;
+    SendToChild(#27'[M' + Chr(32 + LegacyCode) + Chr(32 + Col) + Chr(32 + Row));
+  end;
+end;
+
+procedure TTerminal4DControl.AdjustFontSize(const Delta: Integer);
+begin
+  SetFontSize(Font.Size + Delta);
+end;
+
+function TTerminal4DControl.GetFontSize: Integer;
+begin
+  Result := Font.Size;
+end;
+
+procedure TTerminal4DControl.SetFontSize(const Value: Integer);
+begin
+  var NewSize := EnsureRange(Value, MinFontSize, MaxFontSize);
+  if NewSize = Font.Size then
+    Exit;
+  Font.Size := NewSize;
+  UpdateMetrics;
+  SyncSize;
+  Invalidate;
+end;
+
+function TTerminal4DControl.PositionFromPoint(const X: Integer; const Y: Integer): TTermPosition;
+begin
+  var DisplayRow := EnsureRange(Y div FCharHeight, 0, FEmulator.ActiveBuffer.Size.Rows - 1);
+  var DisplayCol := EnsureRange(X div FCharWidth, 0, FEmulator.ActiveBuffer.Size.Cols - 1);
+  Result := TTermPosition.Create(TopVirtualRow + DisplayRow, DisplayCol);
+end;
+
+procedure TTerminal4DControl.MouseDown(Button: TMouseButton; Shift: TShiftState; X: Integer; Y: Integer);
+begin
+  inherited MouseDown(Button, Shift, X, Y);
+  SetFocus;
+
+  if AppWantsMouse(Shift) then
+  begin
+    ReportMouse(MouseButtonCode(Button), X, Y, True, False);
+    Exit;
+  end;
+
+  if Button = TMouseButton.mbLeft then
+  begin
+    FSelectionActive := True;
+    FHasSelection := False;
+    FSelectionAnchor := PositionFromPoint(X, Y);
+    FSelectionEnd := FSelectionAnchor;
+    Invalidate;
+  end
+  else if Button = TMouseButton.mbRight then
+    PasteClipboard;
+end;
+
+procedure TTerminal4DControl.MouseMove(Shift: TShiftState; X: Integer; Y: Integer);
+begin
+  inherited MouseMove(Shift, X, Y);
+
+  if AppWantsMouse(Shift) then
+  begin
+    var HasButtonDown := ((ssLeft in Shift) or (ssMiddle in Shift) or (ssRight in Shift));
+    if FParser.MouseDrag and HasButtonDown then
+      ReportMouse(ButtonCodeFromShift(Shift), X, Y, True, True);
+    Exit;
+  end;
+
+  if not FSelectionActive then
+    Exit;
+
+  FSelectionEnd := PositionFromPoint(X, Y);
+  FHasSelection := (FSelectionEnd.Row <> FSelectionAnchor.Row) or (FSelectionEnd.Col <> FSelectionAnchor.Col);
+  Invalidate;
+end;
+
+procedure TTerminal4DControl.MouseUp(Button: TMouseButton; Shift: TShiftState; X: Integer; Y: Integer);
+begin
+  inherited MouseUp(Button, Shift, X, Y);
+
+  if AppWantsMouse(Shift) then
+  begin
+    ReportMouse(MouseButtonCode(Button), X, Y, False, False);
+    Exit;
+  end;
+
+  if Button = TMouseButton.mbLeft then
+    FSelectionActive := False;
+end;
+
+procedure TTerminal4DControl.NormalizeSelection(out StartPos: TTermPosition; out EndPos: TTermPosition);
+begin
+  var AnchorFirst := (FSelectionAnchor.Row < FSelectionEnd.Row) or
+    ((FSelectionAnchor.Row = FSelectionEnd.Row) and (FSelectionAnchor.Col <= FSelectionEnd.Col));
+  if AnchorFirst then
+  begin
+    StartPos := FSelectionAnchor;
+    EndPos := FSelectionEnd;
+  end
+  else
+  begin
+    StartPos := FSelectionEnd;
+    EndPos := FSelectionAnchor;
+  end;
+end;
+
+function TTerminal4DControl.IsCellSelected(const VirtualRow: Integer; const Col: Integer): Boolean;
+begin
+  if not FHasSelection then
+    Exit(False);
+
+  var StartPos: TTermPosition;
+  var EndPos: TTermPosition;
+  NormalizeSelection(StartPos, EndPos);
+
+  var AfterStart := (VirtualRow > StartPos.Row) or ((VirtualRow = StartPos.Row) and (Col >= StartPos.Col));
+  var BeforeEnd := (VirtualRow < EndPos.Row) or ((VirtualRow = EndPos.Row) and (Col <= EndPos.Col));
+  Result := (AfterStart and BeforeEnd);
+end;
+
+procedure TTerminal4DControl.CopySelection;
+begin
+  if not FHasSelection then
+    Exit;
+
+  var StartPos: TTermPosition;
+  var EndPos: TTermPosition;
+  NormalizeSelection(StartPos, EndPos);
+
+  var Buffer := FEmulator.ActiveBuffer;
+  var Lines := TStringList.Create;
+  try
+    for var VirtualRow := StartPos.Row to EndPos.Row do
+    begin
+      var FromCol := 0;
+      if VirtualRow = StartPos.Row then
+        FromCol := StartPos.Col;
+      var ToCol := Buffer.Size.Cols - 1;
+      if VirtualRow = EndPos.Row then
+        ToCol := EndPos.Col;
+
+      var Line := '';
+      for var Col := FromCol to ToCol do
+      begin
+        var Cell := Buffer.VirtualCell(VirtualRow, Col);
+        if Cell.IsSpacer then
+          Continue;
+        if Cell.IsEmpty then
+          Line := Line + ' '
+        else
+          Line := Line + Cell.Text;
+      end;
+      Lines.Add(TrimRight(Line));
+    end;
+    Clipboard.AsText := Lines.Text;
+  finally
+    Lines.Free;
+  end;
+end;
+
+procedure TTerminal4DControl.PasteClipboard;
+begin
+  if not Clipboard.HasFormat(CF_UNICODETEXT) then
+    Exit;
+
+  var Text := Clipboard.AsText;
+  if Text = '' then
+    Exit;
+
+  SnapToBottom;
+  const PasteInput = TTermKeyMap.PreparePaste(Text, FParser.BracketedPaste);
+  SendToChild(PasteInput);
+end;
+
+procedure TTerminal4DControl.WMGetDlgCode(var Message: TWMGetDlgCode);
+begin
+  inherited;
+  Message.Result := Message.Result or DLGC_WANTARROWS or DLGC_WANTCHARS or DLGC_WANTTAB or DLGC_WANTALLKEYS;
+end;
+
+end.

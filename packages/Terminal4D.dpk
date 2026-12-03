@@ -1,0 +1,49 @@
+package Terminal4D;
+
+{$R *.res}
+{$IFDEF IMPLICITBUILDING This IFDEF should not be used by users}
+{$ALIGN 8}
+{$ASSERTIONS ON}
+{$BOOLEVAL OFF}
+{$DEBUGINFO OFF}
+{$EXTENDEDSYNTAX ON}
+{$IMPORTEDDATA ON}
+{$IOCHECKS ON}
+{$LOCALSYMBOLS ON}
+{$LONGSTRINGS ON}
+{$OPENSTRINGS ON}
+{$OPTIMIZATION ON}
+{$OVERFLOWCHECKS OFF}
+{$RANGECHECKS OFF}
+{$REFERENCEINFO ON}
+{$SAFEDIVIDE OFF}
+{$STACKFRAMES OFF}
+{$TYPEDADDRESS OFF}
+{$VARSTRINGCHECKS ON}
+{$WRITEABLECONST OFF}
+{$MINENUMSIZE 1}
+{$IMAGEBASE $400000}
+{$DEFINE RELEASE}
+{$ENDIF IMPLICITBUILDING}
+{$DESCRIPTION 'Terminal4D terminal emulator'}
+{$LIBSUFFIX AUTO}
+{$RUNONLY}
+{$IMPLICITBUILD OFF}
+
+requires
+  rtl,
+  vcl;
+
+contains
+  Terminal4D.Core.Defines in '..\src\Terminal4D.Core.Defines.pas',
+  Terminal4D.Core.CharWidth in '..\src\Terminal4D.Core.CharWidth.pas',
+  Terminal4D.Core.ScreenBuffer in '..\src\Terminal4D.Core.ScreenBuffer.pas',
+  Terminal4D.Core.Emulator in '..\src\Terminal4D.Core.Emulator.pas',
+  Terminal4D.Core.Parser in '..\src\Terminal4D.Core.Parser.pas',
+  Terminal4D.Core.Utf8Decoder in '..\src\Terminal4D.Core.Utf8Decoder.pas',
+  Terminal4D.ConPty in '..\src\Terminal4D.ConPty.pas',
+  Terminal4D.Vcl.Palette in '..\src\Terminal4D.Vcl.Palette.pas',
+  Terminal4D.Vcl.KeyMap in '..\src\Terminal4D.Vcl.KeyMap.pas',
+  Terminal4D.Vcl.TerminalControl in '..\src\Terminal4D.Vcl.TerminalControl.pas';
+
+end.
