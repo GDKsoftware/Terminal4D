@@ -11,7 +11,7 @@ type
   TTermScreenBuffer = class
   private const
     MaxHistory = 5000;
-    MaxCellTextLength = 32;
+
   private
     FSize: TTermSize;
     FCells: TArray<TArray<TTermCell>>;
@@ -34,6 +34,9 @@ type
     procedure GuardPosition(const Position: TTermPosition);
     function ClampRow(const Row: Integer): Integer;
     function ClampCol(const Col: Integer): Integer;
+
+  public const
+    MaxCellTextLength = 32;
 
   public
     constructor Create(const Size: TTermSize);
@@ -225,7 +228,8 @@ end;
 
 procedure TTermScreenBuffer.ScrollUp(const Count: Integer);
 begin
-  const LinesToScroll = Min(Count, ScrollRegionHeight);
+  const RegionHeight = ScrollRegionHeight;
+  const LinesToScroll = Min(Count, RegionHeight);
   for var Step := 1 to LinesToScroll do
   begin
     ScrollUpOnce;
@@ -234,7 +238,8 @@ end;
 
 procedure TTermScreenBuffer.ScrollDown(const Count: Integer);
 begin
-  const LinesToScroll = Min(Count, ScrollRegionHeight);
+  const RegionHeight = ScrollRegionHeight;
+  const LinesToScroll = Min(Count, RegionHeight);
   for var Step := 1 to LinesToScroll do
   begin
     ScrollDownOnce;

@@ -73,10 +73,13 @@
         <DCCReference Include="Terminal4D.ConPty.Tests.pas"/>
         <DCCReference Include="..\src\Terminal4D.Core.Utf8Decoder.pas"/>
         <DCCReference Include="Terminal4D.Core.Utf8Decoder.Tests.pas"/>
+        <DCCReference Include="..\src\Terminal4D.Core.SessionToken.pas"/>
         <DCCReference Include="..\src\Terminal4D.Vcl.Palette.pas"/>
         <DCCReference Include="Terminal4D.Vcl.Palette.Tests.pas"/>
         <DCCReference Include="..\src\Terminal4D.Vcl.KeyMap.pas"/>
         <DCCReference Include="Terminal4D.Vcl.KeyMap.Tests.pas"/>
+        <DCCReference Include="..\src\Terminal4D.Vcl.TerminalControl.pas"/>
+        <DCCReference Include="Terminal4D.Vcl.TerminalControl.Tests.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>

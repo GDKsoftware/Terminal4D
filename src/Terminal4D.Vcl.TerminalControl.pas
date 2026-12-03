@@ -19,6 +19,7 @@ uses
   Terminal4D.Core.Emulator,
   Terminal4D.Core.Parser,
   Terminal4D.Core.Utf8Decoder,
+  Terminal4D.Core.SessionToken,
   Terminal4D.ConPty;
 
 type
@@ -27,6 +28,7 @@ type
     FEmulator: TTermEmulator;
     FParser: TTermParser;
     FConPty: TTermConPty;
+    FSession: ITermSessionToken;
     FDecoder: TTermUtf8Decoder;
     FCharWidth: Integer;
     FCharHeight: Integer;
@@ -44,6 +46,7 @@ type
     function VisibleCols: Integer;
     function VisibleRows: Integer;
     procedure SyncSize;
+    procedure AttachSessionEvents(const Session: ITermSessionToken);
     procedure HandleIncoming(const Data: TBytes);
     procedure HandleExit;
     procedure SnapToBottom;
@@ -62,6 +65,8 @@ type
     function GetFontSize: Integer;
     procedure SetFontSize(const Value: Integer);
     procedure PaintBackground;
+    function DefaultForegroundColor: TColor;
+    function DefaultBackgroundColor: TColor;
     procedure PaintCells;
     procedure PaintCursor;
     procedure ApplyFontStyle(const Cell: TTermCell);
@@ -128,9 +133,10 @@ begin
     end;
   FParser.OnColorQuery := function(const ColorIndex: Integer; out QueryColor: Cardinal): Boolean
     begin
+      const DefaultColor = TTermColor.CreateDefault;
       case ColorIndex of
-        10: QueryColor := TTermPalette.ResolveForeground(TTermColor.CreateDefault);
-        11: QueryColor := TTermPalette.ResolveBackground(TTermColor.CreateDefault);
+        10: QueryColor := TTermPalette.ResolveForeground(DefaultColor);
+        11: QueryColor := TTermPalette.ResolveBackground(DefaultColor);
       else
         Exit(False);
       end;
@@ -162,12 +168,22 @@ begin
   UpdateMetrics;
   SyncSize;
 
+  FSession := TTermSessionToken.Create;
   FConPty := TTermConPty.Create;
+  AttachSessionEvents(FSession);
+  FConPty.Start(Command, VisibleCols, VisibleRows, WorkingDir);
+end;
+
+procedure TTerminal4DControl.AttachSessionEvents(const Session: ITermSessionToken);
+begin
   FConPty.OnData := procedure(const Data: TBytes)
     begin
       TThread.Queue(TThread.Current,
         procedure
         begin
+          if not Session.Alive then
+            Exit;
+
           HandleIncoming(Data);
         end);
     end;
@@ -176,14 +192,22 @@ begin
       TThread.Queue(TThread.Current,
         procedure
         begin
+          if not Session.Alive then
+            Exit;
+
           HandleExit;
         end);
     end;
-  FConPty.Start(Command, VisibleCols, VisibleRows, WorkingDir);
 end;
 
 procedure TTerminal4DControl.Stop;
 begin
+  if Assigned(FSession) then
+  begin
+    FSession.Revoke;
+    FSession := nil;
+  end;
+
   if Assigned(FConPty) then
   begin
     FConPty.Free;
@@ -291,7 +315,7 @@ end;
 
 procedure TTerminal4DControl.RefreshPalette;
 begin
-  Color := TColor(TTermPalette.ResolveBackground(TTermColor.CreateDefault));
+  Color := DefaultBackgroundColor;
   FParser.SetColorScheme(TTermPalette.Scheme = TTermPaletteScheme.Dark);
   Invalidate;
 end;
@@ -299,8 +323,22 @@ end;
 procedure TTerminal4DControl.PaintBackground;
 begin
   Canvas.Brush.Style := bsSolid;
-  Canvas.Brush.Color := TColor(TTermPalette.ResolveBackground(TTermColor.CreateDefault));
+  Canvas.Brush.Color := DefaultBackgroundColor;
   Canvas.FillRect(ClientRect);
+end;
+
+function TTerminal4DControl.DefaultForegroundColor: TColor;
+begin
+  const DefaultColor = TTermColor.CreateDefault;
+  const Foreground = TTermPalette.ResolveForeground(DefaultColor);
+  Result := TColor(Foreground);
+end;
+
+function TTerminal4DControl.DefaultBackgroundColor: TColor;
+begin
+  const DefaultColor = TTermColor.CreateDefault;
+  const Background = TTermPalette.ResolveBackground(DefaultColor);
+  Result := TColor(Background);
 end;
 
 function BlendColorref(const AForeground: Cardinal; const ABackground: Cardinal;
@@ -456,14 +494,14 @@ begin
   var Rect := TRect.Create(Cursor.Col * FCharWidth, Cursor.Row * FCharHeight,
     Cursor.Col * FCharWidth + FCharWidth, Cursor.Row * FCharHeight + FCharHeight);
   Canvas.Brush.Style := bsSolid;
-  Canvas.Brush.Color := TColor(TTermPalette.ResolveForeground(TTermColor.CreateDefault));
+  Canvas.Brush.Color := DefaultForegroundColor;
   Canvas.FillRect(Rect);
 
   var Cell := Buffer.GetCell(Cursor);
   if not Cell.IsEmpty then
   begin
     ApplyFontStyle(Cell);
-    Canvas.Font.Color := TColor(TTermPalette.ResolveBackground(TTermColor.CreateDefault));
+    Canvas.Font.Color := DefaultBackgroundColor;
     Canvas.Brush.Style := bsClear;
     Canvas.TextOut(Rect.Left, Rect.Top, Cell.Text);
   end;

@@ -15,6 +15,9 @@ type
   [TestFixture]
   [Category('Integration')]
   TTermConPtyTests = class
+  private const
+    MissingExecutable = 'terminal4d-missing-executable.exe';
+
   public
     [Test]
     procedure IsAvailable_OnWindows_ReturnsTrue;
@@ -30,6 +33,9 @@ type
 
     [Test]
     procedure Start_WithMissingExecutable_ReleasesHandlesOnFree;
+
+    [Test]
+    procedure Start_AfterFailedStart_ReleasesHandles;
   end;
 
 implementation
@@ -177,7 +183,36 @@ begin
     Assert.WillRaise(
       procedure
       begin
-        ConPty.Start('terminal4d-missing-executable.exe', 80, 25);
+        ConPty.Start(MissingExecutable, 80, 25);
+      end,
+      ETermConPty);
+  finally
+    ConPty.Free;
+  end;
+
+  var HandlesAfter: DWORD := 0;
+  GetProcessHandleCount(GetCurrentProcess, HandlesAfter);
+  Assert.AreEqual(HandlesBefore, HandlesAfter);
+end;
+
+procedure TTermConPtyTests.Start_AfterFailedStart_ReleasesHandles;
+begin
+  var HandlesBefore: DWORD := 0;
+  GetProcessHandleCount(GetCurrentProcess, HandlesBefore);
+
+  const ConPty = TTermConPty.Create;
+  try
+    Assert.WillRaise(
+      procedure
+      begin
+        ConPty.Start(MissingExecutable, 80, 25);
+      end,
+      ETermConPty);
+
+    Assert.WillRaise(
+      procedure
+      begin
+        ConPty.Start(MissingExecutable, 80, 25);
       end,
       ETermConPty);
   finally

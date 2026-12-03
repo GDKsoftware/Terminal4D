@@ -2,7 +2,7 @@
 min dpm client version: 1.0.0
 metadata:
   id: GDK.Terminal4D
-  version: 1.0.0
+  version: 1.0.1
   description: 'Terminal emulator control for Delphi VCL: hosts a console program through the Windows Pseudo Console (ConPTY) and renders its VT/ANSI output. No external libraries.'
   authors:
     - GDK Software

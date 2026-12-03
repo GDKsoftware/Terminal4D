@@ -20,10 +20,13 @@ uses
   Terminal4D.ConPty.Tests in 'Terminal4D.ConPty.Tests.pas',
   Terminal4D.Core.Utf8Decoder in '..\src\Terminal4D.Core.Utf8Decoder.pas',
   Terminal4D.Core.Utf8Decoder.Tests in 'Terminal4D.Core.Utf8Decoder.Tests.pas',
+  Terminal4D.Core.SessionToken in '..\src\Terminal4D.Core.SessionToken.pas',
   Terminal4D.Vcl.Palette in '..\src\Terminal4D.Vcl.Palette.pas',
   Terminal4D.Vcl.Palette.Tests in 'Terminal4D.Vcl.Palette.Tests.pas',
   Terminal4D.Vcl.KeyMap in '..\src\Terminal4D.Vcl.KeyMap.pas',
-  Terminal4D.Vcl.KeyMap.Tests in 'Terminal4D.Vcl.KeyMap.Tests.pas';
+  Terminal4D.Vcl.KeyMap.Tests in 'Terminal4D.Vcl.KeyMap.Tests.pas',
+  Terminal4D.Vcl.TerminalControl in '..\src\Terminal4D.Vcl.TerminalControl.pas',
+  Terminal4D.Vcl.TerminalControl.Tests in 'Terminal4D.Vcl.TerminalControl.Tests.pas';
 
 var
   Runner: ITestRunner;

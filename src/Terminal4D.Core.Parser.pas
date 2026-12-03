@@ -89,6 +89,8 @@ type
     procedure Respond(const Data: string);
 
     function ParseCsiParams: TArray<Integer>;
+    function ParseCsiParam(const Part: string): Integer;
+    function IsDigitsOnly(const Text: string): Boolean;
     function ParamOr(const Params: TArray<Integer>; const Index: Integer; const Default: Integer): Integer;
 
   public
@@ -619,10 +621,39 @@ begin
   SetLength(Result, Length(Parts));
   for var Index := 0 to Length(Parts) - 1 do
   begin
-    const Value = StrToInt64Def(Parts[Index], 0);
-    const ClampedValue = Min(Value, MaxCsiParamValue);
-    Result[Index] := Integer(ClampedValue);
+    Result[Index] := ParseCsiParam(Parts[Index]);
   end;
+end;
+
+function TTermParser.ParseCsiParam(const Part: string): Integer;
+begin
+  var Value: Int64 := 0;
+  const FitsInt64 = (TryStrToInt64(Part, Value));
+  if FitsInt64 then
+  begin
+    const ClampedValue = Min(Value, MaxCsiParamValue);
+    Exit(Integer(ClampedValue));
+  end;
+
+  const ExceedsInt64 = (IsDigitsOnly(Part));
+  if ExceedsInt64 then
+    Result := MaxCsiParamValue
+  else
+    Result := 0;
+end;
+
+function TTermParser.IsDigitsOnly(const Text: string): Boolean;
+begin
+  if Text.IsEmpty then
+    Exit(False);
+
+  for var Ch in Text do
+  begin
+    const IsDigit = (CharInSet(Ch, ['0'..'9']));
+    if not IsDigit then
+      Exit(False);
+  end;
+  Result := True;
 end;
 
 function TTermParser.ParamOr(const Params: TArray<Integer>; const Index: Integer; const Default: Integer): Integer;
