@@ -207,8 +207,14 @@ begin
   if FRunning then
     raise ETermConPty.Create('ConPTY session is already running');
 
-  CreatePipesAndConsole(Cols, Rows);
-  SpawnProcess(Command, WorkingDir);
+  try
+    CreatePipesAndConsole(Cols, Rows);
+    SpawnProcess(Command, WorkingDir);
+  except
+    Stop;
+    raise;
+  end;
+
   ClosePseudoConsoleSideHandles;
   FRunning := True;
   FExitNotified := False;
@@ -227,7 +233,10 @@ begin
   var Created := GCreatePseudoConsole(PackCoord(Cols, Rows), FChildInputRead, FChildOutputWrite, 0, FConsole);
   var Succeeded := (Created = S_OK);
   if not Succeeded then
+  begin
+    FConsole := 0;
     raise ETermConPty.CreateFmt('CreatePseudoConsole failed with HRESULT 0x%.8x', [Created]);
+  end;
 end;
 
 procedure TTermConPty.SpawnProcess(const Command: string; const WorkingDir: string);
@@ -238,7 +247,11 @@ begin
 
   var ListReady := InitializeProcThreadAttributeList(FAttributeList, 1, 0, AttributeSize);
   if not ListReady then
+  begin
+    FreeMem(FAttributeList);
+    FAttributeList := nil;
     raise ETermConPty.Create('Failed to initialize process attribute list');
+  end;
 
   var Updated := UpdateProcThreadAttributeRaw(FAttributeList, 0, ProcThreadAttributePseudoConsole,
     Pointer(FConsole), SizeOf(FConsole), nil, nil);
