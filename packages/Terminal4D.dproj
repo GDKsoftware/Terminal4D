@@ -78,6 +78,7 @@
         <DCCReference Include="..\src\Terminal4D.Core.Emulator.pas"/>
         <DCCReference Include="..\src\Terminal4D.Core.Parser.pas"/>
         <DCCReference Include="..\src\Terminal4D.Core.Utf8Decoder.pas"/>
+        <DCCReference Include="..\src\Terminal4D.Core.SessionToken.pas"/>
         <DCCReference Include="..\src\Terminal4D.ConPty.pas"/>
         <DCCReference Include="..\src\Terminal4D.Vcl.Palette.pas"/>
         <DCCReference Include="..\src\Terminal4D.Vcl.KeyMap.pas"/>

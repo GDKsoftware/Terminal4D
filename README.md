@@ -67,7 +67,7 @@ line to run something else, for example `Terminal4DDemo.exe cmd.exe`.
 | `SendToChild(Text)` | Sends text to the child as if it were typed, encoded as UTF-8 |
 | `FontSize` | Font size in points, limited to 6 to 48 |
 | `RefreshPalette` | Repaints after `TTermPalette.Scheme` changed and reports the new scheme to the child |
-| `OnTerminated` | Raised on the main thread when the child process exits |
+| `OnTerminated` | Raised on the main thread when the child process exits. Not raised after `Stop` |
 
 `TTermPalette.Scheme` (`Terminal4D.Vcl.Palette`) selects the dark or the light color table. The core units
 (`Terminal4D.Core.*`) have no VCL dependency: feed `TTermParser.Process` a string and read the cells from
@@ -135,6 +135,7 @@ src/
   Terminal4D.Core.Emulator.pas        Primary and alternate buffer, modes, saved cursor
   Terminal4D.Core.Parser.pas          VT/ANSI escape sequence state machine
   Terminal4D.Core.Utf8Decoder.pas     Incremental UTF-8 decoder for split reads
+  Terminal4D.Core.SessionToken.pas    Marks callbacks of an ended session as stale
   Terminal4D.ConPty.pas               Pseudo console host: start, read, write, resize, stop
   Terminal4D.Vcl.Palette.pas          Logical colors to COLORREF, dark and light scheme
   Terminal4D.Vcl.KeyMap.pas           Virtual keys and pasted text to VT input

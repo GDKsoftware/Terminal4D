@@ -19,6 +19,7 @@ uses
   Terminal4D.Core.Emulator,
   Terminal4D.Core.Parser,
   Terminal4D.Core.Utf8Decoder,
+  Terminal4D.Core.SessionToken,
   Terminal4D.ConPty;
 
 type
@@ -27,6 +28,7 @@ type
     FEmulator: TTermEmulator;
     FParser: TTermParser;
     FConPty: TTermConPty;
+    FSession: ITermSessionToken;
     FDecoder: TTermUtf8Decoder;
     FCharWidth: Integer;
     FCharHeight: Integer;
@@ -44,6 +46,7 @@ type
     function VisibleCols: Integer;
     function VisibleRows: Integer;
     procedure SyncSize;
+    procedure AttachSessionEvents(const Session: ITermSessionToken);
     procedure HandleIncoming(const Data: TBytes);
     procedure HandleExit;
     procedure SnapToBottom;
@@ -162,12 +165,22 @@ begin
   UpdateMetrics;
   SyncSize;
 
+  FSession := TTermSessionToken.Create;
   FConPty := TTermConPty.Create;
+  AttachSessionEvents(FSession);
+  FConPty.Start(Command, VisibleCols, VisibleRows, WorkingDir);
+end;
+
+procedure TTerminal4DControl.AttachSessionEvents(const Session: ITermSessionToken);
+begin
   FConPty.OnData := procedure(const Data: TBytes)
     begin
       TThread.Queue(TThread.Current,
         procedure
         begin
+          if not Session.Alive then
+            Exit;
+
           HandleIncoming(Data);
         end);
     end;
@@ -176,14 +189,22 @@ begin
       TThread.Queue(TThread.Current,
         procedure
         begin
+          if not Session.Alive then
+            Exit;
+
           HandleExit;
         end);
     end;
-  FConPty.Start(Command, VisibleCols, VisibleRows, WorkingDir);
 end;
 
 procedure TTerminal4DControl.Stop;
 begin
+  if Assigned(FSession) then
+  begin
+    FSession.Revoke;
+    FSession := nil;
+  end;
+
   if Assigned(FConPty) then
   begin
     FConPty.Free;

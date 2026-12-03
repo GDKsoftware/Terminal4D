@@ -41,6 +41,7 @@ contains
   Terminal4D.Core.Emulator in '..\src\Terminal4D.Core.Emulator.pas',
   Terminal4D.Core.Parser in '..\src\Terminal4D.Core.Parser.pas',
   Terminal4D.Core.Utf8Decoder in '..\src\Terminal4D.Core.Utf8Decoder.pas',
+  Terminal4D.Core.SessionToken in '..\src\Terminal4D.Core.SessionToken.pas',
   Terminal4D.ConPty in '..\src\Terminal4D.ConPty.pas',
   Terminal4D.Vcl.Palette in '..\src\Terminal4D.Vcl.Palette.pas',
   Terminal4D.Vcl.KeyMap in '..\src\Terminal4D.Vcl.KeyMap.pas',
