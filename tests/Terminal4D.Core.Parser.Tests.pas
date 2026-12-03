@@ -137,6 +137,9 @@ type
     procedure Process_HugeCursorForward_ClampsAtLastColumn;
 
     [Test]
+    procedure Process_CursorForwardBeyondInt64_ClampsAtLastColumn;
+
+    [Test]
     procedure Process_HugeScrollUpCount_ScrollsRegionOnce;
 
     [Test]
@@ -512,6 +515,16 @@ end;
 procedure TTermParserTests.Process_HugeCursorForward_ClampsAtLastColumn;
 begin
   FParser.Process(Esc + '[2147483647C');
+
+  Assert.AreEqual(Cols - 1, Buffer.Cursor.Col);
+end;
+
+procedure TTermParserTests.Process_CursorForwardBeyondInt64_ClampsAtLastColumn;
+begin
+  const Count = StringOfChar('9', 25);
+  const Sequence = Format('%s[%sC', [Esc, Count]);
+
+  FParser.Process(Sequence);
 
   Assert.AreEqual(Cols - 1, Buffer.Cursor.Col);
 end;
