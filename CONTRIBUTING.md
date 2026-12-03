@@ -24,8 +24,8 @@ The Debug configuration of the tests has range and overflow checking switched on
 for Win32.
 
 A build must finish with zero hints and zero warnings, W1071 and W1072 included (the package enables
-both). Fix those by giving the target the wider type; a cast is fine only right after a check that proves
-the value fits.
+both). Fix those by giving the target the wider type; a cast is fine only where the value is guaranteed to
+fit, by a check right before the cast or by construction.
 
 The tests in the category `Integration` start real processes through ConPTY. Skip them while you work
 with `--exclude:Integration`.

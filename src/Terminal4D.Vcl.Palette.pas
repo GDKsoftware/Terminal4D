@@ -68,11 +68,10 @@ begin
 end;
 
 class function TTermPalette.CubeLevel(const Step: Integer): Byte;
+const
+  Levels: array[0..5] of Byte = (0, 95, 135, 175, 215, 255);
 begin
-  if Step = 0 then
-    Result := 0
-  else
-    Result := Byte(55 + (40 * Step));
+  Result := Levels[Step];
 end;
 
 class function TTermPalette.CubeColor(const Index: Byte): Cardinal;

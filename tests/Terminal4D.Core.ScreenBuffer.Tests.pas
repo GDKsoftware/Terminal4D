@@ -215,7 +215,8 @@ begin
   Put(Text);
 
   const Cell = FBuffer.GetCell(TTermPosition.Create(0, 0));
-  Assert.IsTrue(Cell.Text.Length <= 32);
+  const FitsInCell = (Cell.Text.Length <= TTermScreenBuffer.MaxCellTextLength);
+  Assert.IsTrue(FitsInCell);
   Assert.AreEqual(1, FBuffer.Cursor.Col);
 end;
 
