@@ -9,6 +9,7 @@ uses
   System.SysUtils,
   System.Types,
   System.Math,
+  System.Hash,
   System.Generics.Collections,
   Winapi.Windows,
   Winapi.Messages,
@@ -40,6 +41,8 @@ type
     FOnTerminated: TNotifyEvent;
     FGlyphKnown: TDictionary<string, Boolean>;
     FGlyphProbe: TBitmap;
+    FFrame: TBitmap;
+    FRowMarks: TArray<Integer>;
 
     function PrimaryFontHasGlyphs(const Text: string): Boolean;
     procedure UpdateMetrics;
@@ -64,10 +67,16 @@ type
     procedure AdjustFontSize(const Delta: Integer);
     function GetFontSize: Integer;
     procedure SetFontSize(const Value: Integer);
+    procedure PrepareFrame;
+    procedure ForgetFrame;
+    function RowArea(const Row: Integer): TRect;
+    function RowMark(const Row: Integer): Integer;
+    function ShownCursorRow: Integer;
+    procedure InvalidateChangedRows;
     procedure PaintBackground;
     function DefaultForegroundColor: TColor;
     function DefaultBackgroundColor: TColor;
-    procedure PaintCells;
+    procedure PaintRow(const Row: Integer);
     procedure PaintCursor;
     procedure ApplyFontStyle(const Cell: TTermCell);
     procedure WMGetDlgCode(var Message: TWMGetDlgCode); message WM_GETDLGCODE;
@@ -112,6 +121,9 @@ const
   InitialCols = 80;
   InitialRows = 25;
   WheelLines = 3;
+  NoRow = -1;
+  UnpaintedMark = 0;
+  MarkSeed = 1;
   DefaultFontSize = 12;
   DesignPixelsPerInch = 96;
   PointsPerInch = 72;
@@ -160,6 +172,7 @@ destructor TTerminal4DControl.Destroy;
 begin
   Stop;
   FGlyphProbe.Free;
+  FFrame.Free;
   FGlyphKnown.Free;
   FDecoder.Free;
   FParser.Free;
@@ -243,7 +256,7 @@ begin
     FScrollOffset := Min(FScrollOffset + Added, FEmulator.ActiveBuffer.ScrollbackCount);
   end;
 
-  Invalidate;
+  InvalidateChangedRows;
 end;
 
 procedure TTerminal4DControl.HandleExit;
@@ -309,29 +322,121 @@ begin
   begin
     UpdateMetrics;
     SyncSize;
+    ForgetFrame;
     Invalidate;
   end;
 end;
 
-// A frame is painted into a bitmap and copied to the window in one step. The
-// VCL ignores DoubleBuffered in a remote desktop session, where painting the
-// background and then every cell straight to the window shows half frames.
+// The control keeps the last painted frame in a bitmap and copies the part
+// that Windows asks for to the window in one step. The VCL ignores
+// DoubleBuffered in a remote desktop session, where painting the background
+// and then every cell straight to the window shows half frames.
 procedure TTerminal4DControl.PaintWindow(DC: HDC);
 begin
   var Area := ClientRect;
   if Area.IsEmpty then
     Exit;
 
-  var FrameDC := CreateCompatibleDC(DC);
-  var FrameBitmap := CreateCompatibleBitmap(DC, Area.Width, Area.Height);
-  var PreviousBitmap := SelectObject(FrameDC, FrameBitmap);
-  try
-    inherited PaintWindow(FrameDC);
-    BitBlt(DC, 0, 0, Area.Width, Area.Height, FrameDC, 0, 0, SRCCOPY);
-  finally
-    SelectObject(FrameDC, PreviousBitmap);
-    DeleteObject(FrameBitmap);
-    DeleteDC(FrameDC);
+  PrepareFrame;
+  inherited PaintWindow(FFrame.Canvas.Handle);
+
+  var Clip: TRect;
+  var ClipKind := GetClipBox(DC, Clip);
+  var HasClip := (ClipKind <> ERROR) and (ClipKind <> NULLREGION);
+  if HasClip then
+    BitBlt(DC, Clip.Left, Clip.Top, Clip.Width, Clip.Height, FFrame.Canvas.Handle, Clip.Left, Clip.Top, SRCCOPY);
+end;
+
+procedure TTerminal4DControl.PrepareFrame;
+begin
+  if not Assigned(FFrame) then
+    FFrame := TBitmap.Create;
+
+  var Area := ClientRect;
+  var IsResized := (FFrame.Width <> Area.Width) or (FFrame.Height <> Area.Height);
+  if IsResized then
+  begin
+    FFrame.SetSize(Area.Width, Area.Height);
+    ForgetFrame;
+  end;
+end;
+
+procedure TTerminal4DControl.ForgetFrame;
+begin
+  FRowMarks := nil;
+end;
+
+function TTerminal4DControl.RowArea(const Row: Integer): TRect;
+begin
+  Result := TRect.Create(0, Row * FCharHeight, ClientWidth, Row * FCharHeight + FCharHeight);
+end;
+
+function TTerminal4DControl.ShownCursorRow: Integer;
+begin
+  var IsShown := FEmulator.CursorVisible and Focused and (FScrollOffset = 0);
+  if IsShown then
+    Result := FEmulator.ActiveBuffer.Cursor.Row
+  else
+    Result := NoRow;
+end;
+
+// A mark sums up everything that decides how a row looks: its cells, the
+// selection and the cursor. A row whose mark equals the one of the frame is
+// already painted. Zero is kept for a row that was never painted.
+function TTerminal4DControl.RowMark(const Row: Integer): Integer;
+begin
+  var Buffer := FEmulator.ActiveBuffer;
+  var VirtualRow := TopVirtualRow + Row;
+
+  var CursorCol := NoRow;
+  if Row = ShownCursorRow then
+    CursorCol := Buffer.Cursor.Col;
+  Result := THashBobJenkins.GetHashValue(CursorCol, SizeOf(CursorCol), MarkSeed);
+
+  for var Col := 0 to Buffer.Size.Cols - 1 do
+  begin
+    var Cell := Buffer.VirtualCell(VirtualRow, Col);
+    var IsSelected := IsCellSelected(VirtualRow, Col);
+
+    Result := THashBobJenkins.GetHashValue(Cell.Style, SizeOf(Cell.Style), Result);
+    Result := THashBobJenkins.GetHashValue(Cell.Width, SizeOf(Cell.Width), Result);
+    Result := THashBobJenkins.GetHashValue(IsSelected, SizeOf(IsSelected), Result);
+    if Cell.Text <> '' then
+    begin
+      var TextBytes := Length(Cell.Text) * SizeOf(Char);
+      Result := THashBobJenkins.GetHashValue(Cell.Text[1], TextBytes, Result);
+    end;
+  end;
+
+  if Result = UnpaintedMark then
+    Result := MarkSeed;
+end;
+
+// Output from the child usually touches a few rows. Only those are handed to
+// Windows for repainting, so a keystroke does not repaint and resend the
+// whole terminal.
+procedure TTerminal4DControl.InvalidateChangedRows;
+begin
+  if not HandleAllocated then
+    Exit;
+
+  var Rows := FEmulator.ActiveBuffer.Size.Rows;
+  var HasFrame := (Length(FRowMarks) = Rows);
+  if not HasFrame then
+  begin
+    Invalidate;
+    Exit;
+  end;
+
+  for var Row := 0 to Rows - 1 do
+  begin
+    var Mark := RowMark(Row);
+    var IsChanged := (Mark <> FRowMarks[Row]);
+    if IsChanged then
+    begin
+      var Area := RowArea(Row);
+      InvalidateRect(Handle, @Area, False);
+    end;
   end;
 end;
 
@@ -342,15 +447,34 @@ end;
 
 procedure TTerminal4DControl.Paint;
 begin
-  PaintBackground;
-  PaintCells;
-  PaintCursor;
+  Canvas.Font := Font;
+
+  var Rows := FEmulator.ActiveBuffer.Size.Rows;
+  var HasFrame := (Length(FRowMarks) = Rows);
+  if not HasFrame then
+  begin
+    PaintBackground;
+    FRowMarks := nil;
+    SetLength(FRowMarks, Rows);
+  end;
+
+  for var Row := 0 to Rows - 1 do
+  begin
+    var Mark := RowMark(Row);
+    var IsChanged := (Mark <> FRowMarks[Row]);
+    if IsChanged then
+    begin
+      PaintRow(Row);
+      FRowMarks[Row] := Mark;
+    end;
+  end;
 end;
 
 procedure TTerminal4DControl.RefreshPalette;
 begin
   Color := DefaultBackgroundColor;
   FParser.SetColorScheme(TTermPalette.Scheme = TTermPaletteScheme.Dark);
+  ForgetFrame;
   Invalidate;
 end;
 
@@ -385,70 +509,75 @@ begin
   Result := Cardinal(Red) or (Cardinal(Green) shl 8) or (Cardinal(Blue) shl 16);
 end;
 
-procedure TTerminal4DControl.PaintCells;
+procedure TTerminal4DControl.PaintRow(const Row: Integer);
 begin
-  Canvas.Font := Font;
   var Buffer := FEmulator.ActiveBuffer;
-  var Top := TopVirtualRow;
-  for var Row := 0 to Buffer.Size.Rows - 1 do
+  var VirtualRow := TopVirtualRow + Row;
+
+  Canvas.Brush.Style := bsSolid;
+  Canvas.Brush.Color := DefaultBackgroundColor;
+  var Area := RowArea(Row);
+  Canvas.FillRect(Area);
+  Canvas.Font.Style := [];
+
+  for var Col := 0 to Buffer.Size.Cols - 1 do
   begin
-    var VirtualRow := Top + Row;
-    for var Col := 0 to Buffer.Size.Cols - 1 do
+    var Cell := Buffer.VirtualCell(VirtualRow, Col);
+    if Cell.IsSpacer then
+      Continue;
+
+    var Foreground := TTermPalette.ResolveForeground(Cell.Style.Foreground);
+    var Background := TTermPalette.ResolveBackground(Cell.Style.Background);
+
+    var IsInverse := (TTermAttribute.Inverse in Cell.Style.Attributes);
+    var IsSelected := IsCellSelected(VirtualRow, Col);
+    var ShouldSwap := (IsInverse xor IsSelected);
+    if ShouldSwap then
     begin
-      var Cell := Buffer.VirtualCell(VirtualRow, Col);
-      if Cell.IsSpacer then
-        Continue;
+      var Swap := Foreground;
+      Foreground := Background;
+      Background := Swap;
+    end;
 
-      var Foreground := TTermPalette.ResolveForeground(Cell.Style.Foreground);
-      var Background := TTermPalette.ResolveBackground(Cell.Style.Background);
+    // Faint (SGR 2) has no palette slot; fade the resolved foreground halfway
+    // toward its background so dim text reads as dim in both schemes.
+    if TTermAttribute.Faint in Cell.Style.Attributes then
+      Foreground := BlendColorref(Foreground, Background, 0.5);
 
-      var IsInverse := (TTermAttribute.Inverse in Cell.Style.Attributes);
-      var IsSelected := IsCellSelected(VirtualRow, Col);
-      var ShouldSwap := (IsInverse xor IsSelected);
-      if ShouldSwap then
-      begin
-        var Swap := Foreground;
-        Foreground := Background;
-        Background := Swap;
-      end;
+    var CellWidth := FCharWidth;
+    if Cell.Width = 2 then
+      CellWidth := FCharWidth * 2;
 
-      // Faint (SGR 2) has no palette slot; fade the resolved foreground halfway
-      // toward its background so dim text reads as dim in both schemes.
-      if TTermAttribute.Faint in Cell.Style.Attributes then
-        Foreground := BlendColorref(Foreground, Background, 0.5);
+    var Rect := TRect.Create(Col * FCharWidth, Row * FCharHeight,
+      Col * FCharWidth + CellWidth, Row * FCharHeight + FCharHeight);
+    Canvas.Brush.Style := bsSolid;
+    Canvas.Brush.Color := TColor(Background);
+    Canvas.FillRect(Rect);
 
-      var CellWidth := FCharWidth;
-      if Cell.Width = 2 then
-        CellWidth := FCharWidth * 2;
+    var HasGlyph := (not Cell.IsEmpty);
+    var IsHidden := (TTermAttribute.Hidden in Cell.Style.Attributes);
+    if HasGlyph and not IsHidden then
+    begin
+      ApplyFontStyle(Cell);
+      Canvas.Font.Color := TColor(Foreground);
+      Canvas.Brush.Style := bsClear;
 
-      var Rect := TRect.Create(Col * FCharWidth, Row * FCharHeight,
-        Col * FCharWidth + CellWidth, Row * FCharHeight + FCharHeight);
-      Canvas.Brush.Style := bsSolid;
-      Canvas.Brush.Color := TColor(Background);
-      Canvas.FillRect(Rect);
+      // Cascadia Mono misses several glyphs TUI apps rely on (e.g. U+23BF);
+      // GDI TextOut does no font fallback, so render those cells with a
+      // symbol font instead of a placeholder box.
+      var UseFallbackFont := not PrimaryFontHasGlyphs(Cell.Text);
+      if UseFallbackFont then
+        Canvas.Font.Name := FallbackFontName;
 
-      var HasGlyph := (not Cell.IsEmpty);
-      var IsHidden := (TTermAttribute.Hidden in Cell.Style.Attributes);
-      if HasGlyph and not IsHidden then
-      begin
-        ApplyFontStyle(Cell);
-        Canvas.Font.Color := TColor(Foreground);
-        Canvas.Brush.Style := bsClear;
+      Canvas.TextOut(Rect.Left, Rect.Top, Cell.Text);
 
-        // Cascadia Mono misses several glyphs TUI apps rely on (e.g. U+23BF);
-        // GDI TextOut does no font fallback, so render those cells with a
-        // symbol font instead of a placeholder box.
-        var UseFallbackFont := not PrimaryFontHasGlyphs(Cell.Text);
-        if UseFallbackFont then
-          Canvas.Font.Name := FallbackFontName;
-
-        Canvas.TextOut(Rect.Left, Rect.Top, Cell.Text);
-
-        if UseFallbackFont then
-          Canvas.Font.Name := Font.Name;
-      end;
+      if UseFallbackFont then
+        Canvas.Font.Name := Font.Name;
     end;
   end;
+
+  if Row = ShownCursorRow then
+    PaintCursor;
 end;
 
 function TTerminal4DControl.PrimaryFontHasGlyphs(const Text: string): Boolean;
@@ -704,6 +833,7 @@ begin
   Font.Size := NewSize;
   UpdateMetrics;
   SyncSize;
+  ForgetFrame;
   Invalidate;
 end;
 
