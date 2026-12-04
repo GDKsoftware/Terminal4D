@@ -71,8 +71,10 @@ type
     procedure PaintCursor;
     procedure ApplyFontStyle(const Cell: TTermCell);
     procedure WMGetDlgCode(var Message: TWMGetDlgCode); message WM_GETDLGCODE;
+    procedure WMEraseBkgnd(var Message: TWMEraseBkgnd); message WM_ERASEBKGND;
 
   protected
+    procedure PaintWindow(DC: HDC); override;
     procedure Paint; override;
     procedure Resize; override;
     procedure KeyDown(var Key: Word; Shift: TShiftState); override;
@@ -110,6 +112,9 @@ const
   InitialCols = 80;
   InitialRows = 25;
   WheelLines = 3;
+  DefaultFontSize = 12;
+  DesignPixelsPerInch = 96;
+  PointsPerInch = 72;
   MinFontSize = 6;
   MaxFontSize = 48;
   FallbackFontName = 'Segoe UI Symbol';
@@ -119,10 +124,12 @@ constructor TTerminal4DControl.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
   ControlStyle := ControlStyle + [csOpaque, csCaptureMouse, csDoubleClicks];
-  DoubleBuffered := True;
   TabStop := True;
   Font.Name := 'Cascadia Mono';
-  Font.Size := 12;
+  // The height is given in design pixels: the VCL scales it to the monitor
+  // when the control lands on a form. Font.Size would already apply the screen
+  // resolution here, and the font would then be scaled a second time.
+  Font.Height := -MulDiv(DefaultFontSize, DesignPixelsPerInch, PointsPerInch);
   Font.Quality := fqClearTypeNatural;
 
   FEmulator := TTermEmulator.Create(TTermSize.Create(InitialRows, InitialCols));
@@ -304,6 +311,33 @@ begin
     SyncSize;
     Invalidate;
   end;
+end;
+
+// A frame is painted into a bitmap and copied to the window in one step. The
+// VCL ignores DoubleBuffered in a remote desktop session, where painting the
+// background and then every cell straight to the window shows half frames.
+procedure TTerminal4DControl.PaintWindow(DC: HDC);
+begin
+  var Area := ClientRect;
+  if Area.IsEmpty then
+    Exit;
+
+  var FrameDC := CreateCompatibleDC(DC);
+  var FrameBitmap := CreateCompatibleBitmap(DC, Area.Width, Area.Height);
+  var PreviousBitmap := SelectObject(FrameDC, FrameBitmap);
+  try
+    inherited PaintWindow(FrameDC);
+    BitBlt(DC, 0, 0, Area.Width, Area.Height, FrameDC, 0, 0, SRCCOPY);
+  finally
+    SelectObject(FrameDC, PreviousBitmap);
+    DeleteObject(FrameBitmap);
+    DeleteDC(FrameDC);
+  end;
+end;
+
+procedure TTerminal4DControl.WMEraseBkgnd(var Message: TWMEraseBkgnd);
+begin
+  Message.Result := 1;
 end;
 
 procedure TTerminal4DControl.Paint;
