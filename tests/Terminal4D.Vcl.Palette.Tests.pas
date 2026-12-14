@@ -29,6 +29,15 @@ type
 
     [Test]
     procedure ResolveForeground_Grayscale_ReturnsGrayLevel;
+
+    [Test]
+    procedure UseDefaults_DefaultColors_ReturnTheGivenColors;
+
+    [Test]
+    procedure UseDefaults_IndexedColor_StillComesFromTheScheme;
+
+    [Test]
+    procedure UseSchemeDefaults_AfterUseDefaults_RestoresTheSchemeColors;
   end;
 
 implementation
@@ -36,6 +45,10 @@ implementation
 uses
   Terminal4D.Core.Defines,
   Terminal4D.Vcl.Palette;
+
+const
+  OwnForeground = Cardinal($00333333);
+  OwnBackground = Cardinal($00E4E7E9);
 
 procedure TTermPaletteTests.ResolveForeground_Default_ReturnsLightGray;
 begin
@@ -72,6 +85,37 @@ procedure TTermPaletteTests.ResolveForeground_Grayscale_ReturnsGrayLevel;
 begin
   var Expected := Cardinal(8 or (8 shl 8) or (8 shl 16));
   Assert.AreEqual(Expected, TTermPalette.ResolveForeground(TTermColor.CreateIndexed(232)));
+end;
+
+procedure TTermPaletteTests.UseDefaults_DefaultColors_ReturnTheGivenColors;
+begin
+  TTermPalette.UseDefaults(OwnForeground, OwnBackground);
+  try
+    Assert.AreEqual(OwnForeground, TTermPalette.ResolveForeground(TTermColor.CreateDefault));
+    Assert.AreEqual(OwnBackground, TTermPalette.ResolveBackground(TTermColor.CreateDefault));
+  finally
+    TTermPalette.UseSchemeDefaults;
+  end;
+end;
+
+procedure TTermPaletteTests.UseDefaults_IndexedColor_StillComesFromTheScheme;
+begin
+  TTermPalette.UseDefaults(OwnForeground, OwnBackground);
+  try
+    Assert.AreEqual(Cardinal($001F0FC5), TTermPalette.ResolveForeground(TTermColor.CreateIndexed(1)));
+    Assert.AreEqual(Cardinal($000C0C0C), TTermPalette.ResolveBackground(TTermColor.CreateIndexed(0)));
+  finally
+    TTermPalette.UseSchemeDefaults;
+  end;
+end;
+
+procedure TTermPaletteTests.UseSchemeDefaults_AfterUseDefaults_RestoresTheSchemeColors;
+begin
+  TTermPalette.UseDefaults(OwnForeground, OwnBackground);
+  TTermPalette.UseSchemeDefaults;
+
+  Assert.AreEqual(Cardinal($00E0E0E0), TTermPalette.ResolveForeground(TTermColor.CreateDefault));
+  Assert.AreEqual(Cardinal($000C0C0C), TTermPalette.ResolveBackground(TTermColor.CreateDefault));
 end;
 
 end.

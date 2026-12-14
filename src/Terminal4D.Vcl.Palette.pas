@@ -19,6 +19,11 @@ type
     LightBackgroundColor = $00FFFFFF;
   private
     class var FScheme: TTermPaletteScheme;
+    class var FHasOwnDefaults: Boolean;
+    class var FOwnForeground: Cardinal;
+    class var FOwnBackground: Cardinal;
+    class function SchemeForeground: Cardinal; static;
+    class function SchemeBackground: Cardinal; static;
     class function StandardColor(const Index: Byte): Cardinal; static;
     class function CubeLevel(const Step: Integer): Byte; static;
     class function CubeColor(const Index: Byte): Cardinal; static;
@@ -32,6 +37,12 @@ type
     // Active color scheme for all terminal controls; repaint visible controls
     // (TTerminal4DControl.RefreshPalette) after changing it.
     class property Scheme: TTermPaletteScheme read FScheme write FScheme;
+
+    // Replaces the default foreground and background of the active scheme, as
+    // COLORREF values, until UseSchemeDefaults; the indexed colors still come
+    // from the scheme. Repaint visible controls afterwards, as for Scheme.
+    class procedure UseDefaults(const Foreground: Cardinal; const Background: Cardinal); static;
+    class procedure UseSchemeDefaults; static;
   end;
 
 implementation
@@ -110,11 +121,12 @@ begin
     TTermColorKind.Indexed: Result := IndexedColor(Color.Index);
     TTermColorKind.TrueColor: Result := Rgb(Color.Red, Color.Green, Color.Blue);
   else
-    if FScheme = TTermPaletteScheme.Light then
-      Result := LightForegroundColor
-    else
-      Result := DarkForegroundColor;
+    Result := SchemeForeground;
   end;
+
+  const IsOwnDefault = FHasOwnDefaults and (Color.Kind = TTermColorKind.Default);
+  if IsOwnDefault then
+    Result := FOwnForeground;
 end;
 
 class function TTermPalette.ResolveBackground(const Color: TTermColor): Cardinal;
@@ -123,11 +135,40 @@ begin
     TTermColorKind.Indexed: Result := IndexedColor(Color.Index);
     TTermColorKind.TrueColor: Result := Rgb(Color.Red, Color.Green, Color.Blue);
   else
-    if FScheme = TTermPaletteScheme.Light then
-      Result := LightBackgroundColor
-    else
-      Result := DarkBackgroundColor;
+    Result := SchemeBackground;
   end;
+
+  const IsOwnDefault = FHasOwnDefaults and (Color.Kind = TTermColorKind.Default);
+  if IsOwnDefault then
+    Result := FOwnBackground;
+end;
+
+class function TTermPalette.SchemeForeground: Cardinal;
+begin
+  if FScheme = TTermPaletteScheme.Light then
+    Result := LightForegroundColor
+  else
+    Result := DarkForegroundColor;
+end;
+
+class function TTermPalette.SchemeBackground: Cardinal;
+begin
+  if FScheme = TTermPaletteScheme.Light then
+    Result := LightBackgroundColor
+  else
+    Result := DarkBackgroundColor;
+end;
+
+class procedure TTermPalette.UseDefaults(const Foreground: Cardinal; const Background: Cardinal);
+begin
+  FOwnForeground  := Foreground;
+  FOwnBackground  := Background;
+  FHasOwnDefaults := True;
+end;
+
+class procedure TTermPalette.UseSchemeDefaults;
+begin
+  FHasOwnDefaults := False;
 end;
 
 end.

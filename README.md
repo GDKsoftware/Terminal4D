@@ -69,7 +69,9 @@ line to run something else, for example `Terminal4DDemo.exe cmd.exe`.
 | `RefreshPalette` | Repaints after `TTermPalette.Scheme` changed and reports the new scheme to the child |
 | `OnTerminated` | Raised on the main thread when the child process exits. Not raised after `Stop` |
 
-`TTermPalette.Scheme` (`Terminal4D.Vcl.Palette`) selects the dark or the light color table. The core units
+`TTermPalette.Scheme` (`Terminal4D.Vcl.Palette`) selects the dark or the light color table, and
+`TTermPalette.UseDefaults` replaces its default foreground and background, for example for a light scheme on a
+gray background. The core units
 (`Terminal4D.Core.*`) have no VCL dependency: feed `TTermParser.Process` a string and read the cells from
 `TTermEmulator.ActiveBuffer`. `TTermConPty` (`Terminal4D.ConPty`) hosts a process without the control.
 
