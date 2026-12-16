@@ -3,7 +3,8 @@ unit Terminal4D.ConPty.Tests;
 interface
 
 uses
-  DUnitX.TestFramework;
+  DUnitX.TestFramework,
+  Terminal4D.ConPty;
 
 type
   // These tests validate the ConPTY plumbing (process spawn, command line,
@@ -17,6 +18,10 @@ type
   TTermConPtyTests = class
   private const
     MissingExecutable = 'terminal4d-missing-executable.exe';
+    ProbeVariable     = 'TERMINAL4D_ENV_PROBE';
+
+  private
+    function RunAndCapture(const ConPty: TTermConPty; const CommandFormat: string): string;
 
   public
     [Test]
@@ -36,6 +41,12 @@ type
 
     [Test]
     procedure Start_AfterFailedStart_ReleasesHandles;
+
+    [Test]
+    procedure Start_WithEnvironment_ChildSeesVariable;
+
+    [Test]
+    procedure Start_WithEmptyEnvironmentValue_ChildMissesInheritedVariable;
   end;
 
 implementation
@@ -46,8 +57,7 @@ uses
   System.SyncObjs,
   System.Diagnostics,
   System.IOUtils,
-  Winapi.Windows,
-  Terminal4D.ConPty;
+  Winapi.Windows;
 
 type
   TConPtyHarness = class
@@ -222,6 +232,57 @@ begin
   var HandlesAfter: DWORD := 0;
   GetProcessHandleCount(GetCurrentProcess, HandlesAfter);
   Assert.AreEqual(HandlesBefore, HandlesAfter);
+end;
+
+procedure TTermConPtyTests.Start_WithEnvironment_ChildSeesVariable;
+begin
+  if not TTermConPty.IsAvailable then
+    Exit;
+
+  const ConPty = TTermConPty.Create;
+  try
+    ConPty.Environment.Values[ProbeVariable] := 'from-environment';
+
+    const Output = RunAndCapture(ConPty, 'cmd.exe /c echo %%%s%%> "%s"');
+
+    Assert.Contains(Output, 'from-environment');
+  finally
+    ConPty.Free;
+  end;
+end;
+
+procedure TTermConPtyTests.Start_WithEmptyEnvironmentValue_ChildMissesInheritedVariable;
+begin
+  if not TTermConPty.IsAvailable then
+    Exit;
+
+  SetEnvironmentVariable(ProbeVariable, 'inherited');
+  const ConPty = TTermConPty.Create;
+  try
+    ConPty.Environment.Add(Format('%s=', [ProbeVariable]));
+
+    const Output = RunAndCapture(ConPty, 'cmd.exe /c if defined %s (echo PRESENT) else (echo ABSENT)> "%s"');
+
+    Assert.Contains(Output, 'ABSENT');
+  finally
+    ConPty.Free;
+    SetEnvironmentVariable(ProbeVariable, nil);
+  end;
+end;
+
+function TTermConPtyTests.RunAndCapture(const ConPty: TTermConPty; const CommandFormat: string): string;
+begin
+  const Probe = TPath.Combine(TPath.GetTempPath, 'terminal4d_env_probe.txt');
+  if TFile.Exists(Probe) then
+    TFile.Delete(Probe);
+
+  ConPty.Start(Format(CommandFormat, [ProbeVariable, Probe]), 80, 25);
+  Sleep(2000);
+  ConPty.Stop;
+
+  Assert.IsTrue(TFile.Exists(Probe), 'Child process did not execute the command');
+  Result := TFile.ReadAllText(Probe);
+  TFile.Delete(Probe);
 end;
 
 end.

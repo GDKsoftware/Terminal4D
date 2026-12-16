@@ -66,6 +66,7 @@ line to run something else, for example `Terminal4DDemo.exe cmd.exe`.
 | `Running` | `True` while the child process runs |
 | `SendToChild(Text)` | Sends text to the child as if it were typed, encoded as UTF-8 |
 | `FontSize` | Font size in points, limited to 6 to 48 |
+| `Environment` | `NAME=VALUE` pairs the next `Start` applies on top of the environment of your process; an empty value removes that variable for the child |
 | `RefreshPalette` | Repaints after `TTermPalette.Scheme` changed and reports the new scheme to the child |
 | `OnTerminated` | Raised on the main thread when the child process exits. Not raised after `Stop` |
 
@@ -138,6 +139,7 @@ src/
   Terminal4D.Core.Parser.pas          VT/ANSI escape sequence state machine
   Terminal4D.Core.Utf8Decoder.pas     Incremental UTF-8 decoder for split reads
   Terminal4D.Core.SessionToken.pas    Marks callbacks of an ended session as stale
+  Terminal4D.Core.Environment.pas     Child environment from the current one plus overrides
   Terminal4D.ConPty.pas               Pseudo console host: start, read, write, resize, stop
   Terminal4D.Vcl.Palette.pas          Logical colors to COLORREF, dark and light scheme
   Terminal4D.Vcl.KeyMap.pas           Virtual keys and pasted text to VT input

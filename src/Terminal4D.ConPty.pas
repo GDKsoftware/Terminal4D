@@ -8,7 +8,8 @@ uses
   System.SysUtils,
   System.Classes,
   Winapi.Windows,
-  Terminal4D.Core.Defines;
+  Terminal4D.Core.Defines,
+  Terminal4D.Core.Environment;
 
 type
   ETermConPty = class(ETerminal4D);
@@ -52,9 +53,12 @@ type
     FExitNotified: Boolean;
     FOnData: TTermDataEvent;
     FOnExit: TTermExitEvent;
+    FEnvironment: TStrings;
 
     procedure CreatePipesAndConsole(const Cols: Integer; const Rows: Integer);
     procedure SpawnProcess(const Command: string; const WorkingDir: string);
+    function BuildEnvironmentBlock: string;
+    function CurrentEnvironment: TArray<string>;
     procedure StartReader;
     procedure StartExitMonitor;
     procedure ClosePseudoConsoleSideHandles;
@@ -76,6 +80,9 @@ type
     procedure Stop;
 
     property Running: Boolean read FRunning;
+    // NAME=VALUE pairs applied on top of the environment of this process when
+    // the child starts. An empty value removes the variable for the child.
+    property Environment: TStrings read FEnvironment;
     property OnData: TTermDataEvent read FOnData write FOnData;
     property OnExit: TTermExitEvent read FOnExit write FOnExit;
   end;
@@ -182,11 +189,13 @@ begin
   FInputWrite := INVALID_HANDLE_VALUE;
   FOutputRead := INVALID_HANDLE_VALUE;
   FRunning := False;
+  FEnvironment := TStringList.Create;
 end;
 
 destructor TTermConPty.Destroy;
 begin
   Stop;
+  FEnvironment.Free;
   inherited Destroy;
 end;
 
@@ -270,11 +279,37 @@ begin
   if HasWorkingDir then
     WorkingDirPtr := PChar(WorkingDir);
 
+  const EnvironmentBlock = BuildEnvironmentBlock;
+  const CreationFlags = EXTENDED_STARTUPINFO_PRESENT or CREATE_UNICODE_ENVIRONMENT;
+
   var Spawned := CreateProcess(nil, PChar(CommandLine), nil, nil, False,
-    EXTENDED_STARTUPINFO_PRESENT, nil, WorkingDirPtr,
+    CreationFlags, PChar(EnvironmentBlock), WorkingDirPtr,
     StartupInfo.StartupInfo, FProcess);
   if not Spawned then
     raise ETermConPty.CreateFmt('CreateProcess failed for "%s" (error %d)', [Command, GetLastError]);
+end;
+
+function TTermConPty.BuildEnvironmentBlock: string;
+begin
+  const Current = CurrentEnvironment;
+  const Variables = TTermEnvironment.Merge(Current, FEnvironment);
+  Result := TTermEnvironment.ToBlock(Variables);
+end;
+
+function TTermConPty.CurrentEnvironment: TArray<string>;
+begin
+  Result := [];
+  const Block = GetEnvironmentStrings;
+  try
+    var Entry := Block;
+    while Entry^ <> #0 do
+    begin
+      Result := Result + [string(Entry)];
+      Inc(Entry, StrLen(Entry) + 1);
+    end;
+  finally
+    FreeEnvironmentStrings(Block);
+  end;
 end;
 
 procedure TTermConPty.ClosePseudoConsoleSideHandles;
