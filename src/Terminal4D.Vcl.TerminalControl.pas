@@ -43,6 +43,7 @@ type
     FGlyphProbe: TBitmap;
     FFrame: TBitmap;
     FRowMarks: TArray<Integer>;
+    FEnvironment: TStrings;
 
     function PrimaryFontHasGlyphs(const Text: string): Boolean;
     procedure UpdateMetrics;
@@ -67,6 +68,7 @@ type
     procedure AdjustFontSize(const Delta: Integer);
     function GetFontSize: Integer;
     procedure SetFontSize(const Value: Integer);
+    procedure SetEnvironment(const Value: TStrings);
     procedure PrepareFrame;
     procedure ForgetFrame;
     function RowArea(const Row: Integer): TRect;
@@ -107,6 +109,10 @@ type
     procedure RefreshPalette;
 
     property FontSize: Integer read GetFontSize write SetFontSize;
+    // NAME=VALUE pairs applied on top of the environment of this process when
+    // Start launches the child. An empty value removes the variable for the
+    // child. A change takes effect at the next Start.
+    property Environment: TStrings read FEnvironment write SetEnvironment;
     property OnTerminated: TNotifyEvent read FOnTerminated write FOnTerminated;
   end;
 
@@ -164,6 +170,7 @@ begin
   RefreshPalette;
   FDecoder := TTermUtf8Decoder.Create;
   FGlyphKnown := TDictionary<string, Boolean>.Create;
+  FEnvironment := TStringList.Create;
   FCharWidth := 8;
   FCharHeight := 16;
 end;
@@ -174,6 +181,7 @@ begin
   FGlyphProbe.Free;
   FFrame.Free;
   FGlyphKnown.Free;
+  FEnvironment.Free;
   FDecoder.Free;
   FParser.Free;
   FEmulator.Free;
@@ -190,6 +198,7 @@ begin
 
   FSession := TTermSessionToken.Create;
   FConPty := TTermConPty.Create;
+  FConPty.Environment.Assign(FEnvironment);
   AttachSessionEvents(FSession);
   FConPty.Start(Command, VisibleCols, VisibleRows, WorkingDir);
 end;
@@ -835,6 +844,11 @@ begin
   SyncSize;
   ForgetFrame;
   Invalidate;
+end;
+
+procedure TTerminal4DControl.SetEnvironment(const Value: TStrings);
+begin
+  FEnvironment.Assign(Value);
 end;
 
 function TTerminal4DControl.PositionFromPoint(const X: Integer; const Y: Integer): TTermPosition;
