@@ -65,6 +65,7 @@ line to run something else, for example `Terminal4DDemo.exe cmd.exe`.
 | `Stop` | Closes the pseudo console, ends the process if it has not exited after two seconds, and releases all handles and threads |
 | `Running` | `True` while the child process runs |
 | `SendToChild(Text)` | Sends text to the child as if it were typed, encoded as UTF-8 |
+| `TextBeforeCursor` | The text on the cursor's row, up to the cursor; tells the host where the child awaits input |
 | `FontSize` | Font size in points, limited to 6 to 48 |
 | `Environment` | `NAME=VALUE` pairs the next `Start` applies on top of the environment of your process; an empty value removes that variable for the child |
 | `RefreshPalette` | Repaints after `TTermPalette.Scheme` changed and reports the new scheme to the child |
