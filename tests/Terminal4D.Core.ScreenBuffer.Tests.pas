@@ -101,6 +101,13 @@ type
 
     [Test]
     procedure ScrollUp_WithinPartialRegion_DoesNotAddHistory;
+
+    [Test]
+    [TestCase('StartOfRow', '0|', '|')]
+    [TestCase('AfterText', '2|ab', '|')]
+    [TestCase('PastWideCharacter', '5|ab'#$4E2D'c', '|')]
+    [TestCase('PastEmptyCells', '7|ab'#$4E2D'c  ', '|')]
+    procedure TextBeforeCursor_CursorOnRow_ReturnsTheTextLeftOfIt(const Col: Integer; const Expected: string);
   end;
 
 implementation
@@ -406,6 +413,16 @@ begin
   FBuffer.LineFeed;
 
   Assert.AreEqual(0, FBuffer.ScrollbackCount);
+end;
+
+procedure TTermScreenBufferTests.TextBeforeCursor_CursorOnRow_ReturnsTheTextLeftOfIt(const Col: Integer; const Expected: string);
+begin
+  Put('ab'#$4E2D'c');
+  FBuffer.MoveCursorTo(TTermPosition.Create(0, Col));
+
+  const Actual = FBuffer.TextBeforeCursor;
+
+  Assert.AreEqual(Expected, Actual);
 end;
 
 end.

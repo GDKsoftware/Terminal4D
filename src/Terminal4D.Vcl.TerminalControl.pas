@@ -104,6 +104,10 @@ type
     function Running: Boolean;
     procedure SendToChild(const Text: string);
 
+    // The text on the cursor's row, from the first column up to the cursor, so
+    // the host can tell where the child awaits input.
+    function TextBeforeCursor: string;
+
     // Re-applies TTermPalette.Scheme: repaints with the new colors and reports
     // the scheme change to the child application (DSR 997 when enabled).
     procedure RefreshPalette;
@@ -279,6 +283,11 @@ procedure TTerminal4DControl.SendToChild(const Text: string);
 begin
   if Assigned(FConPty) and FConPty.Running then
     FConPty.WriteText(Text);
+end;
+
+function TTerminal4DControl.TextBeforeCursor: string;
+begin
+  Result := FEmulator.ActiveBuffer.TextBeforeCursor;
 end;
 
 procedure TTerminal4DControl.SnapToBottom;

@@ -60,6 +60,8 @@ type
     procedure Resize(const NewSize: TTermSize);
     function GetCell(const Position: TTermPosition): TTermCell;
     function VirtualCell(const VirtualRow: Integer; const Col: Integer): TTermCell;
+    // The text on the cursor's row, from the first column up to the cursor.
+    function TextBeforeCursor: string;
     function ScrollbackCount: Integer;
 
     property Size: TTermSize read FSize;
@@ -436,6 +438,23 @@ function TTermScreenBuffer.GetCell(const Position: TTermPosition): TTermCell;
 begin
   GuardPosition(Position);
   Result := FCells[Position.Row][Position.Col];
+end;
+
+function TTermScreenBuffer.TextBeforeCursor: string;
+begin
+  Result := '';
+
+  for var Col := 0 to FCursor.Col - 1 do
+  begin
+    const Cell = FCells[FCursor.Row][Col];
+    if Cell.IsSpacer then
+      Continue;
+
+    if Cell.IsEmpty then
+      Result := Result + ' '
+    else
+      Result := Result + Cell.Text;
+  end;
 end;
 
 function TTermScreenBuffer.CreateEmptyRow(const Cols: Integer): TArray<TTermCell>;
