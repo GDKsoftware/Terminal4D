@@ -18,7 +18,8 @@ Only the latest commit on `main` is supported. A fix lands there; older commits 
 Everything the child process writes is treated as untrusted, because it can contain the content of any
 file or remote session the user looks at. The parser bounds the work and memory that output can cause
 (see the README), answers queries with numbers only, and does not act on sequences that would set the
-window title, write the clipboard or open files.
+window title, write the clipboard or open files. The control bounds the output that waits for the main
+thread and keeps handling keyboard, mouse and paint messages while output streams in.
 
 Pasted text is treated as untrusted as well: in bracketed-paste mode the escape character is removed, so
 the clipboard cannot end the paste early and inject keystrokes.

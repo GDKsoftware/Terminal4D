@@ -9,13 +9,14 @@ uses
 
 type
   TTermScreenBuffer = class
-  private const
-    MaxHistory = 5000;
-
   private
     FSize: TTermSize;
     FCells: TArray<TArray<TTermCell>>;
+    // A ring of MaxHistory slots: the oldest line is at FHistoryStart, and a
+    // line pushed onto a full ring takes the slot of the oldest one.
     FHistory: TArray<TArray<TTermCell>>;
+    FHistoryStart: Integer;
+    FHistoryCount: Integer;
     FHistoryEnabled: Boolean;
     FCursor: TTermPosition;
     FScrollTop: Integer;
@@ -36,6 +37,7 @@ type
     function ClampCol(const Col: Integer): Integer;
 
   public const
+    MaxHistory = 5000;
     MaxCellTextLength = 32;
 
   public
@@ -268,27 +270,38 @@ end;
 
 procedure TTermScreenBuffer.PushHistory(const Row: TArray<TTermCell>);
 begin
-  var AtCapacity := (Length(FHistory) >= MaxHistory);
-  if AtCapacity then
-    Delete(FHistory, 0, 1);
-  FHistory := FHistory + [Row];
+  const IsFirstLine = (FHistory = nil);
+  if IsFirstLine then
+    SetLength(FHistory, MaxHistory);
+
+  const Slot = (FHistoryStart + FHistoryCount) mod MaxHistory;
+  FHistory[Slot] := Row;
+
+  const IsFull = (FHistoryCount = MaxHistory);
+  if IsFull then
+    FHistoryStart := (FHistoryStart + 1) mod MaxHistory
+  else
+    Inc(FHistoryCount);
 end;
 
 function TTermScreenBuffer.ScrollbackCount: Integer;
 begin
-  Result := Integer(Length(FHistory));
+  Result := FHistoryCount;
 end;
 
 function TTermScreenBuffer.VirtualCell(const VirtualRow: Integer; const Col: Integer): TTermCell;
 begin
-  var HistoryLines := Length(FHistory);
+  const IsBeforeHistory = (VirtualRow < 0);
+  if IsBeforeHistory then
+    Exit(TTermCell.CreateEmpty);
+
   var SourceRow: TArray<TTermCell>;
-  if VirtualRow < HistoryLines then
-    SourceRow := FHistory[VirtualRow]
+  if VirtualRow < FHistoryCount then
+    SourceRow := FHistory[(FHistoryStart + VirtualRow) mod MaxHistory]
   else
   begin
-    var ScreenRow := VirtualRow - HistoryLines;
-    var InScreen := ((ScreenRow >= 0) and (ScreenRow < FSize.Rows));
+    var ScreenRow := VirtualRow - FHistoryCount;
+    var InScreen := (ScreenRow < FSize.Rows);
     if not InScreen then
       Exit(TTermCell.CreateEmpty);
     SourceRow := FCells[ScreenRow];

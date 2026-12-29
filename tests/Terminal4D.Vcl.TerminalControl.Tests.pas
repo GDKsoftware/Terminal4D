@@ -12,6 +12,12 @@ type
   public
     [Test]
     procedure OnTerminated_RestartWithOutputQueuedBehindExit_DropsOldOutput;
+
+    [Test]
+    procedure OnData_MainThreadDoesNotProcess_ReaderWaitsWithTheRestOfTheOutput;
+
+    [Test]
+    procedure OnData_MainThreadProcesses_ShowsAllOutput;
   end;
 
 implementation
@@ -20,6 +26,8 @@ uses
   System.SysUtils,
   System.Classes,
   System.Rtti,
+  System.SyncObjs,
+  System.Diagnostics,
   Winapi.Windows,
   Terminal4D.Core.Emulator,
   Terminal4D.ConPty,
@@ -33,10 +41,14 @@ type
     ControlHeight = 400;
     StartupDelayMs = 500;
     ThreadTimeoutMs = 5000;
+    ProcessingPollMs = 10;
+    LineFormat = #13#10'T4DLINE%d.';
 
   private
     FControl: TTerminal4DControl;
     FRestarted: Boolean;
+    FWriter: TThread;
+    FLinesWritten: Integer;
 
     procedure RestartOnTerminated(Sender: TObject);
     function ConPty: TTermConPty;
@@ -49,9 +61,12 @@ type
 
     procedure Start;
     procedure QueueExitThenOutput(const Output: string);
+    procedure WriteLinesFromOtherThread(const Count: Integer);
+    procedure ProcessUntilAllLinesAreWritten;
     function ScreenContains(const Text: string): Boolean;
 
     property Restarted: Boolean read FRestarted;
+    property LinesWritten: Integer read FLinesWritten;
   end;
 
 constructor TTerminalHarness.Create;
@@ -64,7 +79,13 @@ end;
 
 destructor TTerminalHarness.Destroy;
 begin
+  // Stops the session first, which lets a writer that waits for the main thread go on.
   FControl.Free;
+  if Assigned(FWriter) then
+  begin
+    FWriter.WaitFor;
+    FWriter.Free;
+  end;
   inherited Destroy;
 end;
 
@@ -106,6 +127,35 @@ begin
   finally
     Worker.Free;
   end;
+end;
+
+procedure TTerminalHarness.WriteLinesFromOtherThread(const Count: Integer);
+begin
+  const OnData = ConPty.OnData;
+
+  FWriter := TThread.CreateAnonymousThread(
+    procedure
+    begin
+      for var Line := 1 to Count do
+      begin
+        const Text = Format(LineFormat, [Line]);
+        const Output = TEncoding.UTF8.GetBytes(Text);
+        OnData(Output);
+        TInterlocked.Increment(FLinesWritten);
+      end;
+    end);
+  FWriter.FreeOnTerminate := False;
+  FWriter.Start;
+end;
+
+procedure TTerminalHarness.ProcessUntilAllLinesAreWritten;
+begin
+  const Elapsed = TStopwatch.StartNew;
+  while (not FWriter.Finished) and (Elapsed.ElapsedMilliseconds < ThreadTimeoutMs) do
+  begin
+    CheckSynchronize(ProcessingPollMs);
+  end;
+  CheckSynchronize;
 end;
 
 function TTerminalHarness.ConPty: TTermConPty;
@@ -162,6 +212,49 @@ begin
     const HasStaleOutput = Harness.ScreenContains(StaleOutput);
     Assert.IsTrue(Harness.Restarted, 'OnTerminated did not run');
     Assert.IsFalse(HasStaleOutput, 'Output of the old session reached the restarted session');
+  finally
+    Harness.Free;
+  end;
+end;
+
+procedure TTerminal4DControlTests.OnData_MainThreadDoesNotProcess_ReaderWaitsWithTheRestOfTheOutput;
+begin
+  if not TTermConPty.IsAvailable then
+    Exit;
+
+  const LineCount = 500;
+  const UnprocessedMs = 500;
+  const Harness = TTerminalHarness.Create;
+  try
+    Harness.Start;
+
+    Harness.WriteLinesFromOtherThread(LineCount);
+    Sleep(UnprocessedMs);
+    const WrittenWithoutProcessing = Harness.LinesWritten;
+    Harness.ProcessUntilAllLinesAreWritten;
+
+    Assert.IsTrue(WrittenWithoutProcessing < LineCount, 'The reader handed over all output while the main thread processed none');
+    Assert.AreEqual(LineCount, Harness.LinesWritten);
+  finally
+    Harness.Free;
+  end;
+end;
+
+procedure TTerminal4DControlTests.OnData_MainThreadProcesses_ShowsAllOutput;
+begin
+  if not TTermConPty.IsAvailable then
+    Exit;
+
+  const LineCount = 500;
+  const Harness = TTerminalHarness.Create;
+  try
+    Harness.Start;
+
+    Harness.WriteLinesFromOtherThread(LineCount);
+    Harness.ProcessUntilAllLinesAreWritten;
+
+    Assert.IsTrue(Harness.ScreenContains('T4DLINE1.'), 'The first line did not reach the screen');
+    Assert.IsTrue(Harness.ScreenContains('T4DLINE500.'), 'The last line did not reach the screen');
   finally
     Harness.Free;
   end;

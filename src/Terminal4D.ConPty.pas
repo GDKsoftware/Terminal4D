@@ -7,6 +7,7 @@ interface
 uses
   System.SysUtils,
   System.Classes,
+  System.Generics.Collections,
   Winapi.Windows,
   Terminal4D.Core.Defines,
   Terminal4D.Core.Environment;
@@ -26,6 +27,33 @@ type
     procedure Execute; override;
   public
     constructor Create(const Source: THandle; const OnData: TTermDataEvent);
+  end;
+
+  // Writes input to the child on its own thread, so a child that reads slowly
+  // or not at all never makes the caller of Write wait.
+  TTermWriterThread = class(TThread)
+  private
+    FTarget: THandle;
+    FPending: TQueue<TBytes>;
+    FPendingBytes: Int64;
+
+    function TryTakeNext(out Input: TBytes): Boolean;
+    function WriteToTarget(const Input: TBytes): Boolean;
+
+  protected
+    procedure Execute; override;
+    procedure TerminatedSet; override;
+
+  public const
+    MaxPendingBytes = 4 * 1024 * 1024;
+
+  public
+    constructor Create(const Target: THandle);
+    destructor Destroy; override;
+
+    // Returns at once. Input is dropped while more than MaxPendingBytes wait
+    // for the child to read them.
+    procedure Write(const Input: TBytes);
   end;
 
   TTermExitThread = class(TThread)
@@ -48,6 +76,7 @@ type
     FProcess: TProcessInformation;
     FAttributeList: PProcThreadAttributeList;
     FReader: TTermReaderThread;
+    FWriter: TTermWriterThread;
     FExitMonitor: TTermExitThread;
     FRunning: Boolean;
     FExitNotified: Boolean;
@@ -74,6 +103,7 @@ type
     class function IsAvailable: Boolean; static;
 
     procedure Start(const Command: string; const Cols: Integer; const Rows: Integer; const WorkingDir: string = '');
+    // Queues a copy of Data for the child and returns at once; see TTermWriterThread.Write.
     procedure Write(const Data: TBytes);
     procedure WriteText(const Text: string);
     procedure Resize(const Cols: Integer; const Rows: Integer);
@@ -164,6 +194,101 @@ begin
   end;
 end;
 
+{ TTermWriterThread }
+
+constructor TTermWriterThread.Create(const Target: THandle);
+begin
+  FTarget := Target;
+  FPending := TQueue<TBytes>.Create;
+  inherited Create(False);
+end;
+
+destructor TTermWriterThread.Destroy;
+begin
+  inherited Destroy;
+  FPending.Free;
+end;
+
+procedure TTermWriterThread.Write(const Input: TBytes);
+begin
+  TMonitor.Enter(FPending);
+  try
+    const HasRoom = (FPendingBytes <= MaxPendingBytes);
+    if not HasRoom then
+      Exit;
+
+    FPending.Enqueue(Input);
+    Inc(FPendingBytes, Length(Input));
+    TMonitor.Pulse(FPending);
+  finally
+    TMonitor.Exit(FPending);
+  end;
+end;
+
+procedure TTermWriterThread.Execute;
+begin
+  var Input: TBytes;
+  while TryTakeNext(Input) do
+  begin
+    const Written = WriteToTarget(Input);
+    if not Written then
+      Break;
+  end;
+end;
+
+function TTermWriterThread.TryTakeNext(out Input: TBytes): Boolean;
+begin
+  TMonitor.Enter(FPending);
+  try
+    while (FPending.Count = 0) and (not Terminated) do
+    begin
+      TMonitor.Wait(FPending, INFINITE);
+    end;
+
+    if Terminated then
+      Exit(False);
+
+    Input := FPending.Dequeue;
+    Dec(FPendingBytes, Length(Input));
+    Result := True;
+  finally
+    TMonitor.Exit(FPending);
+  end;
+end;
+
+function TTermWriterThread.WriteToTarget(const Input: TBytes): Boolean;
+begin
+  // A single WriteFile may write only part of the buffer once the pipe
+  // buffer fills up (large pastes); keep writing until everything is out.
+  var Offset := 0;
+  while Offset < Length(Input) do
+  begin
+    var BytesWritten: DWORD := 0;
+    const BytesToWrite = DWORD(Length(Input) - Offset);
+    const Written = WriteFile(FTarget, Input[Offset], BytesToWrite, BytesWritten, nil);
+    if (not Written) or (BytesWritten = 0) then
+      Exit(False);
+
+    Inc(Offset, BytesWritten);
+  end;
+  Result := True;
+end;
+
+// Runs on the thread that calls Terminate: wakes a writer that waits for data
+// and ends a write that waits for the child.
+procedure TTermWriterThread.TerminatedSet;
+begin
+  inherited TerminatedSet;
+
+  TMonitor.Enter(FPending);
+  try
+    TMonitor.PulseAll(FPending);
+  finally
+    TMonitor.Exit(FPending);
+  end;
+  CancelIoEx(FTarget, nil);
+end;
+
 { TTermExitThread }
 
 constructor TTermExitThread.Create(const Process: THandle; const OnExit: TProc);
@@ -225,6 +350,7 @@ begin
   end;
 
   ClosePseudoConsoleSideHandles;
+  FWriter := TTermWriterThread.Create(FInputWrite);
   FRunning := True;
   FExitNotified := False;
   StartReader;
@@ -387,19 +513,8 @@ begin
   if (not FRunning) or (not HasData) then
     Exit;
 
-  // A single WriteFile may write only part of the buffer once the pipe
-  // buffer fills up (large pastes); keep writing until everything is out.
-  var Offset := 0;
-  while Offset < Length(Data) do
-  begin
-    var BytesWritten: DWORD := 0;
-    const BytesToWrite = DWORD(Length(Data) - Offset);
-    var Written := WriteFile(FInputWrite, Data[Offset], BytesToWrite, BytesWritten, nil);
-    if (not Written) or (BytesWritten = 0) then
-      Exit;
-
-    Inc(Offset, BytesWritten);
-  end;
+  const Input = Copy(Data);
+  FWriter.Write(Input);
 end;
 
 procedure TTermConPty.WriteText(const Text: string);
@@ -430,6 +545,12 @@ begin
     FReader.WaitFor;
     FReader.Free;
     FReader := nil;
+  end;
+
+  if Assigned(FWriter) then
+  begin
+    FWriter.Free;
+    FWriter := nil;
   end;
 
   if Assigned(FExitMonitor) then

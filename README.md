@@ -110,8 +110,8 @@ arguments for you.
 - Tab stops are fixed at every eighth column.
 - Lines are not reflowed when the control is resized.
 - The legacy (non-SGR) mouse encoding can report columns and rows up to 223 only.
-- Input is written to the child on the main thread. When the child stops reading its input, a large paste
-  blocks the UI until the child reads again.
+- Input for the child waits in a queue that a separate thread writes, so a child that stops reading its
+  input does not block the UI. While more than 4 MB of input waits, further input is dropped.
 - A child attaches to the console of its parent when the parent has one. Host the control in a GUI
   application; in a console application the child bypasses the pseudo console.
 - Make the host application per-monitor DPI aware, or Windows scales the window bitmap and the text gets
@@ -124,10 +124,17 @@ arguments for you.
 The child process, and anything it prints (a file you `type`, the output of `ssh`), controls the byte
 stream the parser reads. Terminal4D limits the work that stream can cause: CSI sequences longer than 256
 characters are dropped, numeric parameters are capped at 65535, scroll counts at the height of the scroll
-region, OSC strings at 4096 characters, and combining marks at 32 code units per cell. Replies to queries
-contain only numbers, never text taken from the stream. In bracketed-paste mode the escape character is
-removed from pasted text, so the clipboard cannot end the paste early. See [SECURITY.md](SECURITY.md) to
-report a problem.
+region, OSC strings at 4096 characters, and combining marks at 32 code units per cell. Bytes that are not
+valid UTF-8 show as U+FFFD. Replies to queries contain only numbers, never text taken from the stream.
+`TTermParser.Process` answers at most 32 queries per call and ignores the rest; the control calls it once
+for every read of up to 4096 bytes, so the replies stay small next to the output that asks for them. In
+bracketed-paste mode the escape character is removed from pasted text, so the clipboard cannot end the
+paste early.
+
+A child that keeps printing does not take over the application. The thread that reads the output waits
+while 16 reads wait for the main thread, so the memory for unprocessed output is bounded, and it pauses
+when keyboard, mouse or paint messages wait, so the application handles those between two reads. See
+[SECURITY.md](SECURITY.md) to report a problem.
 
 ## Architecture
 
@@ -140,6 +147,7 @@ src/
   Terminal4D.Core.Parser.pas          VT/ANSI escape sequence state machine
   Terminal4D.Core.Utf8Decoder.pas     Incremental UTF-8 decoder for split reads
   Terminal4D.Core.SessionToken.pas    Marks callbacks of an ended session as stale
+  Terminal4D.Core.OutputBacklog.pas   Limits the output that waits for the main thread
   Terminal4D.Core.Environment.pas     Child environment from the current one plus overrides
   Terminal4D.ConPty.pas               Pseudo console host: start, read, write, resize, stop
   Terminal4D.Vcl.Palette.pas          Logical colors to COLORREF, dark and light scheme

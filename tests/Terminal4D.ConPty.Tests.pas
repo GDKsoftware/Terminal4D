@@ -3,6 +3,7 @@ unit Terminal4D.ConPty.Tests;
 interface
 
 uses
+  System.SysUtils,
   DUnitX.TestFramework,
   Terminal4D.ConPty;
 
@@ -49,10 +50,46 @@ type
     procedure Start_WithEmptyEnvironmentValue_ChildMissesInheritedVariable;
   end;
 
+  // The writer gets the write end of a pipe that the test reads, or leaves
+  // unread, in place of a child process.
+  [TestFixture]
+  TTermWriterThreadTests = class
+  private const
+    BlockSize = 1024 * 1024;
+    QuietMs = 500;
+    PollMs = 20;
+    PipeReadFailed = 'Could not read the pipe';
+
+  private
+    FReadEnd: THandle;
+    FWriteEnd: THandle;
+    FWriter: TTermWriterThread;
+
+    function Block(const Fill: Byte): TBytes;
+    function ReadBlock: TBytes;
+    function ReadUntilQuiet: Int64;
+    function BytesInPipe: Cardinal;
+
+  public
+    [Setup]
+    procedure Setup;
+
+    [TearDown]
+    procedure TearDown;
+
+    [Test]
+    procedure Write_NobodyReadsThePipe_ReturnsAtOnce;
+
+    [Test]
+    procedure Write_BelowMaxPendingBytes_DeliversEveryBlockInOrder;
+
+    [Test]
+    procedure Write_AboveMaxPendingBytes_DropsTheRest;
+  end;
+
 implementation
 
 uses
-  System.SysUtils,
   System.Classes,
   System.SyncObjs,
   System.Diagnostics,
@@ -283,6 +320,116 @@ begin
   Assert.IsTrue(TFile.Exists(Probe), 'Child process did not execute the command');
   Result := TFile.ReadAllText(Probe);
   TFile.Delete(Probe);
+end;
+
+{ TTermWriterThreadTests }
+
+procedure TTermWriterThreadTests.Setup;
+begin
+  Assert.IsTrue(CreatePipe(FReadEnd, FWriteEnd, nil, 0), 'Could not create the pipe');
+  FWriter := TTermWriterThread.Create(FWriteEnd);
+end;
+
+procedure TTermWriterThreadTests.TearDown;
+begin
+  // Breaks the pipe, which ends a write that still waits for a reader.
+  CloseHandle(FReadEnd);
+  FWriter.Free;
+  CloseHandle(FWriteEnd);
+end;
+
+function TTermWriterThreadTests.Block(const Fill: Byte): TBytes;
+begin
+  SetLength(Result, BlockSize);
+  FillChar(Result[0], BlockSize, Fill);
+end;
+
+function TTermWriterThreadTests.ReadBlock: TBytes;
+begin
+  SetLength(Result, BlockSize);
+  var Offset := 0;
+  while Offset < BlockSize do
+  begin
+    var BytesRead: DWORD := 0;
+    Assert.IsTrue(ReadFile(FReadEnd, Result[Offset], DWORD(BlockSize - Offset), BytesRead, nil), PipeReadFailed);
+    Inc(Offset, BytesRead);
+  end;
+end;
+
+function TTermWriterThreadTests.ReadUntilQuiet: Int64;
+begin
+  Result := 0;
+  var Buffer: TBytes;
+  SetLength(Buffer, BlockSize);
+  const Quiet = TStopwatch.StartNew;
+  while Quiet.ElapsedMilliseconds < QuietMs do
+  begin
+    const HasData = (BytesInPipe > 0);
+    if not HasData then
+    begin
+      Sleep(PollMs);
+      Continue;
+    end;
+
+    var BytesRead: DWORD := 0;
+    Assert.IsTrue(ReadFile(FReadEnd, Buffer[0], BlockSize, BytesRead, nil), PipeReadFailed);
+    Inc(Result, BytesRead);
+    Quiet.Reset;
+    Quiet.Start;
+  end;
+end;
+
+function TTermWriterThreadTests.BytesInPipe: Cardinal;
+begin
+  Result := 0;
+  Assert.IsTrue(PeekNamedPipe(FReadEnd, nil, 0, nil, @Result, nil), PipeReadFailed);
+end;
+
+procedure TTermWriterThreadTests.Write_NobodyReadsThePipe_ReturnsAtOnce;
+begin
+  const MaxWriteMs = 1000;
+  const Input = Block(1);
+  const Elapsed = TStopwatch.StartNew;
+
+  FWriter.Write(Input);
+
+  Assert.IsTrue(Elapsed.ElapsedMilliseconds < MaxWriteMs, 'Write waited for a reader');
+end;
+
+procedure TTermWriterThreadTests.Write_BelowMaxPendingBytes_DeliversEveryBlockInOrder;
+begin
+  const BlockCount = TTermWriterThread.MaxPendingBytes div BlockSize;
+  for var Fill := 1 to BlockCount do
+  begin
+    const Input = Block(Byte(Fill));
+    FWriter.Write(Input);
+  end;
+
+  for var Fill := 1 to BlockCount do
+  begin
+    const Received = ReadBlock;
+    Assert.AreEqual<Byte>(Byte(Fill), Received[0]);
+    Assert.AreEqual<Byte>(Byte(Fill), Received[BlockSize - 1]);
+  end;
+end;
+
+procedure TTermWriterThreadTests.Write_AboveMaxPendingBytes_DropsTheRest;
+begin
+  const BlockCount = 4 * (TTermWriterThread.MaxPendingBytes div BlockSize);
+  const BytesWritten = Int64(BlockCount) * BlockSize;
+  for var Fill := 1 to BlockCount do
+  begin
+    const Input = Block(Byte(Fill));
+    FWriter.Write(Input);
+  end;
+
+  const BytesDelivered = ReadUntilQuiet;
+
+  // One block is on its way to the pipe and one more is accepted at the limit.
+  const MaxDelivered = TTermWriterThread.MaxPendingBytes + 2 * BlockSize;
+  Assert.IsTrue(BytesDelivered >= TTermWriterThread.MaxPendingBytes, 'Blocks below the limit were dropped');
+  Assert.IsTrue(BytesDelivered <= MaxDelivered, 'Blocks above the limit were kept');
+  Assert.IsTrue(BytesDelivered < BytesWritten);
 end;
 
 end.
