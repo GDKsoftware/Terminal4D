@@ -9,17 +9,16 @@ uses
 
 type
   // These tests validate the ConPTY plumbing (process spawn, command line,
-  // pipe, reader thread, lifecycle and cleanup) that can be observed from a
-  // console-hosted test runner. Full VT round-trip rendering of a child's
-  // output requires a console-less (GUI) host, because a child console
-  // process inherits its parent's console instead of the pseudo console when
-  // the parent has one. That path is exercised by the demo application.
+  // pipe, reader thread, lifecycle and cleanup) from a console-hosted test
+  // runner. Rendering of a child's output in the control is exercised by the
+  // demo application.
   [TestFixture]
   [Category('Integration')]
   TTermConPtyTests = class
   private const
     MissingExecutable = 'terminal4d-missing-executable.exe';
     ProbeVariable     = 'TERMINAL4D_ENV_PROBE';
+    ChildGreeting     = 'TERMINAL4D_CHILD_GREETING';
 
   private
     function RunAndCapture(const ConPty: TTermConPty; const CommandFormat: string): string;
@@ -48,6 +47,9 @@ type
 
     [Test]
     procedure Start_WithEmptyEnvironmentValue_ChildMissesInheritedVariable;
+
+    [Test]
+    procedure Start_HostOutputRedirected_ChildWritesToPseudoConsole;
   end;
 
   // The writer gets the write end of a pipe that the test reads, or leaves
@@ -109,6 +111,24 @@ type
 
     procedure Attach(const ConPty: TTermConPty);
     function WaitForBytes(const Minimum: Integer; const TimeoutMs: Integer): Boolean;
+    function WaitForText(const Text: string; const TimeoutMs: Integer): Boolean;
+  end;
+
+  // Points the standard output and standard error of this process at a pipe
+  // for as long as the object lives, the way a host started with redirected
+  // output has them.
+  TStandardOutputRedirection = class
+  private
+    FReadEnd: THandle;
+    FWriteEnd: THandle;
+    FOriginalOutput: THandle;
+    FOriginalError: THandle;
+
+  public
+    constructor Create;
+    destructor Destroy; override;
+
+    function BytesReceived: Cardinal;
   end;
 
 constructor TConPtyHarness.Create;
@@ -156,6 +176,59 @@ begin
     Sleep(50);
   end;
   Result := False;
+end;
+
+function TConPtyHarness.WaitForText(const Text: string; const TimeoutMs: Integer): Boolean;
+begin
+  const Elapsed = TStopwatch.StartNew;
+  while Elapsed.ElapsedMilliseconds < TimeoutMs do
+  begin
+    FLock.Enter;
+    try
+      const Received = TEncoding.ANSI.GetString(FOutput);
+      if Received.Contains(Text) then
+        Exit(True);
+    finally
+      FLock.Leave;
+    end;
+    Sleep(50);
+  end;
+  Result := False;
+end;
+
+{ TStandardOutputRedirection }
+
+constructor TStandardOutputRedirection.Create;
+begin
+  inherited Create;
+
+  var Inheritable := Default(TSecurityAttributes);
+  Inheritable.nLength        := SizeOf(Inheritable);
+  Inheritable.bInheritHandle := True;
+  const Created = CreatePipe(FReadEnd, FWriteEnd, @Inheritable, 0);
+  Assert.IsTrue(Created, 'Could not create the pipe that receives the redirected output');
+
+  FOriginalOutput := GetStdHandle(STD_OUTPUT_HANDLE);
+  FOriginalError  := GetStdHandle(STD_ERROR_HANDLE);
+  SetStdHandle(STD_OUTPUT_HANDLE, FWriteEnd);
+  SetStdHandle(STD_ERROR_HANDLE, FWriteEnd);
+end;
+
+destructor TStandardOutputRedirection.Destroy;
+begin
+  SetStdHandle(STD_OUTPUT_HANDLE, FOriginalOutput);
+  SetStdHandle(STD_ERROR_HANDLE, FOriginalError);
+  CloseHandle(FWriteEnd);
+  CloseHandle(FReadEnd);
+
+  inherited Destroy;
+end;
+
+function TStandardOutputRedirection.BytesReceived: Cardinal;
+begin
+  Result := 0;
+  const Counted = PeekNamedPipe(FReadEnd, nil, 0, nil, @Result, nil);
+  Assert.IsTrue(Counted, 'Could not count the redirected output');
 end;
 
 procedure TTermConPtyTests.IsAvailable_OnWindows_ReturnsTrue;
@@ -304,6 +377,33 @@ begin
   finally
     ConPty.Free;
     SetEnvironmentVariable(ProbeVariable, nil);
+  end;
+end;
+
+procedure TTermConPtyTests.Start_HostOutputRedirected_ChildWritesToPseudoConsole;
+begin
+  if not TTermConPty.IsAvailable then
+    Exit;
+
+  const ReadTimeoutMs = 10000;
+  const Redirection = TStandardOutputRedirection.Create;
+  const Harness = TConPtyHarness.Create;
+  const ConPty = TTermConPty.Create;
+  try
+    Harness.Attach(ConPty);
+    const Command = Format('cmd.exe /c echo %0:s& echo %0:s 1>&2', [ChildGreeting]);
+    ConPty.Start(Command, 80, 25);
+
+    const ReachedPseudoConsole = Harness.WaitForText(ChildGreeting, ReadTimeoutMs);
+    ConPty.Stop;
+    const BytesRedirected = Redirection.BytesReceived;
+
+    Assert.IsTrue(ReachedPseudoConsole, 'The output of the child did not arrive through the pseudo console');
+    Assert.AreEqual<Cardinal>(0, BytesRedirected, 'The child wrote to the standard output or error of the host');
+  finally
+    ConPty.Free;
+    Harness.Free;
+    Redirection.Free;
   end;
 end;
 
