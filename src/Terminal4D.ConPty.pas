@@ -395,6 +395,10 @@ begin
 
   var StartupInfo := System.Default(TStartupInfoExW);
   StartupInfo.StartupInfo.cb := SizeOf(TStartupInfoExW);
+  // With this flag and the three standard handles left at zero, the child opens
+  // its standard handles on the pseudo console. Without the flag it gets the
+  // standard handles of this process, which point elsewhere when they are redirected.
+  StartupInfo.StartupInfo.dwFlags := STARTF_USESTDHANDLES;
   StartupInfo.lpAttributeList := FAttributeList;
 
   var CommandLine := Command;
