@@ -20,8 +20,8 @@ msbuild packages\Terminal4D.dproj /t:Build /p:Config=Release /p:Platform=Win64
 msbuild demo\Terminal4DDemo.dproj /t:Build /p:Config=Debug /p:Platform=Win32
 ```
 
-The Debug configuration of the tests has range and overflow checking switched on. The package also builds
-for Win32.
+The Debug configuration of the tests has range and overflow checking switched on. The tests also build and
+run for Win64 (`tests\Win64\Debug`), and the package also builds for Win32.
 
 A build must finish with zero hints and zero warnings, W1071 and W1072 included (the package enables
 both). Fix those by giving the target the wider type; a cast is fine only where the value is guaranteed to

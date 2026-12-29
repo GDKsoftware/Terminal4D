@@ -170,6 +170,9 @@ msbuild tests\Terminal4D.Tests.dproj /t:Build /p:Config=Debug /p:Platform=Win32
 tests\Win32\Debug\Terminal4D.Tests.exe --exitbehavior:Continue
 ```
 
+The test project also builds and runs for Win64: pass `/p:Platform=Win64` and run the executable from
+`tests\Win64\Debug`.
+
 The tests in the category `Integration` start real processes through ConPTY. Skip them with
 `--exclude:Integration`.
 
