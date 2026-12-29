@@ -63,7 +63,7 @@ procedure TTermEnvironmentTests.Merge_WithoutOverrides_KeepsVariablesInOrder;
 begin
   const Merged = TTermEnvironment.Merge(['B=2', 'A=1'], FOverrides);
 
-  Assert.AreEqual(2, Length(Merged));
+  Assert.AreEqual<NativeInt>(2, Length(Merged));
   Assert.AreEqual('B=2', Merged[0]);
   Assert.AreEqual('A=1', Merged[1]);
 end;
@@ -74,7 +74,7 @@ begin
 
   const Merged = TTermEnvironment.Merge(['Path=C:\Windows', 'TEMP=C:\Temp'], FOverrides);
 
-  Assert.AreEqual(2, Length(Merged));
+  Assert.AreEqual<NativeInt>(2, Length(Merged));
   Assert.AreEqual('TEMP=C:\Temp', Merged[0]);
   Assert.AreEqual('PATH=C:\Tools', Merged[1]);
 end;
@@ -85,7 +85,7 @@ begin
 
   const Merged = TTermEnvironment.Merge(['TEMP=C:\Temp'], FOverrides);
 
-  Assert.AreEqual(2, Length(Merged));
+  Assert.AreEqual<NativeInt>(2, Length(Merged));
   Assert.AreEqual('CONFIG_DIR=C:\Config', Merged[1]);
 end;
 
@@ -95,7 +95,7 @@ begin
 
   const Merged = TTermEnvironment.Merge(['SECRET=1', 'TEMP=C:\Temp'], FOverrides);
 
-  Assert.AreEqual(1, Length(Merged));
+  Assert.AreEqual<NativeInt>(1, Length(Merged));
   Assert.AreEqual('TEMP=C:\Temp', Merged[0]);
 end;
 
