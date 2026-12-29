@@ -21,6 +21,7 @@ uses
   Terminal4D.Core.Parser,
   Terminal4D.Core.Utf8Decoder,
   Terminal4D.Core.SessionToken,
+  Terminal4D.Core.OutputBacklog,
   Terminal4D.ConPty;
 
 type
@@ -30,6 +31,8 @@ type
     FParser: TTermParser;
     FConPty: TTermConPty;
     FSession: ITermSessionToken;
+    FBacklog: ITermOutputBacklog;
+    FLastPaintPause: UInt64;
     FDecoder: TTermUtf8Decoder;
     FCharWidth: Integer;
     FCharHeight: Integer;
@@ -50,8 +53,9 @@ type
     function VisibleCols: Integer;
     function VisibleRows: Integer;
     procedure SyncSize;
-    procedure AttachSessionEvents(const Session: ITermSessionToken);
+    procedure AttachSessionEvents(const Session: ITermSessionToken; const Backlog: ITermOutputBacklog);
     procedure HandleIncoming(const Data: TBytes);
+    procedure LetWaitingMessagesThrough;
     procedure HandleExit;
     procedure SnapToBottom;
     function TopVirtualRow: Integer;
@@ -141,6 +145,9 @@ const
   MaxFontSize = 48;
   FallbackFontName = 'Segoe UI Symbol';
   MaxGlyphCacheEntries = 4096;
+  MaxPendingOutputChunks = 16;
+  MessageLoopPauseMs = 10;
+  PaintPauseIntervalMs = 50;
 
 constructor TTerminal4DControl.Create(AOwner: TComponent);
 begin
@@ -201,23 +208,27 @@ begin
   SyncSize;
 
   FSession := TTermSessionToken.Create;
+  FBacklog := TTermOutputBacklog.Create(MaxPendingOutputChunks, MessageLoopPauseMs);
   FConPty := TTermConPty.Create;
   FConPty.Environment.Assign(FEnvironment);
-  AttachSessionEvents(FSession);
+  AttachSessionEvents(FSession, FBacklog);
   FConPty.Start(Command, VisibleCols, VisibleRows, WorkingDir);
 end;
 
-procedure TTerminal4DControl.AttachSessionEvents(const Session: ITermSessionToken);
+procedure TTerminal4DControl.AttachSessionEvents(const Session: ITermSessionToken; const Backlog: ITermOutputBacklog);
 begin
   FConPty.OnData := procedure(const Data: TBytes)
     begin
+      Backlog.Add;
       TThread.Queue(TThread.Current,
         procedure
         begin
-          if not Session.Alive then
-            Exit;
-
-          HandleIncoming(Data);
+          try
+            if Session.Alive then
+              HandleIncoming(Data);
+          finally
+            Backlog.Remove;
+          end;
         end);
     end;
   FConPty.OnExit := procedure(const ExitCode: Cardinal)
@@ -239,6 +250,14 @@ begin
   begin
     FSession.Revoke;
     FSession := nil;
+  end;
+
+  // The reading thread must keep emptying the pipe while the pseudo console
+  // closes, so it may not wait for the main thread from here on.
+  if Assigned(FBacklog) then
+  begin
+    FBacklog.Close;
+    FBacklog := nil;
   end;
 
   if Assigned(FConPty) then
@@ -270,6 +289,24 @@ begin
   end;
 
   InvalidateChangedRows;
+  LetWaitingMessagesThrough;
+end;
+
+// Windows hands queued output to the main thread before keyboard, mouse and
+// paint messages, so a child that keeps printing would keep those waiting.
+procedure TTerminal4DControl.LetWaitingMessagesThrough;
+begin
+  const Waiting = HiWord(GetQueueStatus(QS_INPUT or QS_PAINT));
+  const InputWaits = ((Waiting and QS_INPUT) <> 0);
+  const PaintWaits = ((Waiting and QS_PAINT) <> 0);
+
+  const Tick = TThread.GetTickCount64;
+  const PaintIsDue = (PaintWaits and (Tick - FLastPaintPause >= PaintPauseIntervalMs));
+  if PaintIsDue then
+    FLastPaintPause := Tick;
+
+  if InputWaits or PaintIsDue then
+    FBacklog.Pause;
 end;
 
 procedure TTerminal4DControl.HandleExit;

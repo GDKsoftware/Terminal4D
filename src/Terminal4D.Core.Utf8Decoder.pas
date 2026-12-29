@@ -8,18 +8,36 @@ uses
 type
   // Incremental UTF-8 decoder that tolerates byte chunks which split a
   // multi-byte sequence across boundaries (as happens when reading a pipe).
+  // A byte sequence that is not valid UTF-8 decodes to U+FFFD.
   TTermUtf8Decoder = class
   private
     FPending: TBytes;
+    FEncoding: TEncoding;
 
     function CompleteLength(const Data: TBytes): Integer;
     function SequenceLength(const LeadByte: Byte): Integer;
   public
+    constructor Create;
+    destructor Destroy; override;
+
     function Feed(const Data: TBytes): string;
     procedure Reset;
   end;
 
 implementation
+
+constructor TTermUtf8Decoder.Create;
+begin
+  inherited Create;
+  // TEncoding.UTF8 raises on the first invalid byte and returns no text at all.
+  FEncoding := TMBCSEncoding.Create(CP_UTF8, 0, 0);
+end;
+
+destructor TTermUtf8Decoder.Destroy;
+begin
+  FEncoding.Free;
+  inherited Destroy;
+end;
 
 function TTermUtf8Decoder.Feed(const Data: TBytes): string;
 begin
@@ -36,7 +54,7 @@ begin
   if Remaining > 0 then
     Move(Combined[Complete], FPending[0], Remaining);
 
-  Result := TEncoding.UTF8.GetString(Decodable);
+  Result := FEncoding.GetString(Decodable);
 end;
 
 function TTermUtf8Decoder.CompleteLength(const Data: TBytes): Integer;

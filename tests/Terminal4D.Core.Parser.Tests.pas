@@ -26,6 +26,8 @@ type
     function Buffer: TTermScreenBuffer;
     function CellText(const Row: Integer; const Col: Integer): string;
     function CellStyle(const Row: Integer; const Col: Integer): TTermCellStyle;
+    function CountAnswers(const Queries: string): Integer;
+    function DeviceAttributeQueries(const Count: Integer): string;
 
   public
     [Setup]
@@ -147,6 +149,18 @@ type
 
     [Test]
     procedure Process_SgrTrueColorOutOfRange_IsIgnored;
+
+    [Test]
+    procedure Process_MaxAnswersInOneCall_AnswersEachQuery;
+
+    [Test]
+    procedure Process_MoreQueriesThanMaxAnswers_IgnoresTheRest;
+
+    [Test]
+    procedure Process_NextCallAfterMaxAnswers_AnswersAgain;
+
+    [Test]
+    procedure SetColorScheme_AfterMaxAnswers_StillSendsTheReport;
   end;
 
 implementation
@@ -166,6 +180,29 @@ begin
   FParser := nil;
   FEmulator.Free;
   FEmulator := nil;
+end;
+
+function TTermParserTests.CountAnswers(const Queries: string): Integer;
+begin
+  var Answers := 0;
+  FParser.OnRespond := procedure(Reply: string)
+    begin
+      Inc(Answers);
+    end;
+
+  FParser.Process(Queries);
+
+  Result := Answers;
+end;
+
+function TTermParserTests.DeviceAttributeQueries(const Count: Integer): string;
+begin
+  const Query = Esc + '[c';
+  Result := '';
+  for var Index := 1 to Count do
+  begin
+    Result := Result + Query;
+  end;
 end;
 
 function TTermParserTests.Buffer: TTermScreenBuffer;
@@ -552,6 +589,50 @@ begin
 
   Assert.IsTrue(CellStyle(0, 0).Foreground = TTermColor.CreateDefault);
   Assert.IsTrue(TTermAttribute.Bold in CellStyle(0, 0).Attributes);
+end;
+
+procedure TTermParserTests.Process_MaxAnswersInOneCall_AnswersEachQuery;
+begin
+  const Queries = DeviceAttributeQueries(TTermParser.MaxAnswersPerProcess);
+
+  const Answers = CountAnswers(Queries);
+
+  Assert.AreEqual(TTermParser.MaxAnswersPerProcess, Answers);
+end;
+
+procedure TTermParserTests.Process_MoreQueriesThanMaxAnswers_IgnoresTheRest;
+begin
+  const Queries = DeviceAttributeQueries(TTermParser.MaxAnswersPerProcess + 1000);
+
+  const Answers = CountAnswers(Queries);
+
+  Assert.AreEqual(TTermParser.MaxAnswersPerProcess, Answers);
+end;
+
+procedure TTermParserTests.Process_NextCallAfterMaxAnswers_AnswersAgain;
+begin
+  const Queries = DeviceAttributeQueries(TTermParser.MaxAnswersPerProcess + 1);
+  CountAnswers(Queries);
+
+  const Answers = CountAnswers(Esc + '[6n');
+
+  Assert.AreEqual(1, Answers);
+end;
+
+procedure TTermParserTests.SetColorScheme_AfterMaxAnswers_StillSendsTheReport;
+begin
+  const Queries = DeviceAttributeQueries(TTermParser.MaxAnswersPerProcess + 1);
+  FParser.Process(Esc + '[?2031h');
+  FParser.Process(Queries);
+  var Report := '';
+  FParser.OnRespond := procedure(Reply: string)
+    begin
+      Report := Reply;
+    end;
+
+  FParser.SetColorScheme(False);
+
+  Assert.AreEqual(Esc + '[?997;2n', Report);
 end;
 
 end.

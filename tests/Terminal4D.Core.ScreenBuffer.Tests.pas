@@ -22,6 +22,8 @@ type
     function Style: TTermCellStyle;
     function CellText(const Row: Integer; const Col: Integer): string;
     procedure Put(const Text: string);
+    function CreateBufferWithScrolledLines(const LineCount: Integer): TTermScreenBuffer;
+    function ScrollbackLine(const Buffer: TTermScreenBuffer; const VirtualRow: Integer): string;
 
   public
     [Setup]
@@ -103,6 +105,15 @@ type
     procedure ScrollUp_WithinPartialRegion_DoesNotAddHistory;
 
     [Test]
+    procedure ScrollUp_UpToHistoryCapacity_KeepsEveryLine;
+
+    [Test]
+    procedure ScrollUp_PastHistoryCapacity_KeepsTheNewestLines;
+
+    [Test]
+    procedure VirtualCell_RowBeforeHistory_ReturnsEmptyCell;
+
+    [Test]
     [TestCase('StartOfRow', '0|', '|')]
     [TestCase('AfterText', '2|ab', '|')]
     [TestCase('PastWideCharacter', '5|ab'#$4E2D'c', '|')]
@@ -139,6 +150,29 @@ end;
 procedure TTermScreenBufferTests.Put(const Text: string);
 begin
   FBuffer.PutText(Text, Style);
+end;
+
+// Every line holds its own number and scrolls off a buffer of one row, so
+// line N is the Nth line of the scrollback.
+function TTermScreenBufferTests.CreateBufferWithScrolledLines(const LineCount: Integer): TTermScreenBuffer;
+begin
+  Result := TTermScreenBuffer.Create(TTermSize.Create(1, DefaultCols));
+  for var Line := 0 to LineCount - 1 do
+  begin
+    Result.PutText(Line.ToString, Style);
+    Result.CarriageReturn;
+    Result.LineFeed;
+  end;
+end;
+
+function TTermScreenBufferTests.ScrollbackLine(const Buffer: TTermScreenBuffer; const VirtualRow: Integer): string;
+begin
+  Result := '';
+  for var Col := 0 to DefaultCols - 1 do
+  begin
+    const Cell = Buffer.VirtualCell(VirtualRow, Col);
+    Result := Result + Cell.Text;
+  end;
 end;
 
 procedure TTermScreenBufferTests.Create_WithValidSize_SetsSize;
@@ -413,6 +447,43 @@ begin
   FBuffer.LineFeed;
 
   Assert.AreEqual(0, FBuffer.ScrollbackCount);
+end;
+
+procedure TTermScreenBufferTests.ScrollUp_UpToHistoryCapacity_KeepsEveryLine;
+begin
+  const Buffer = CreateBufferWithScrolledLines(TTermScreenBuffer.MaxHistory);
+  try
+    Assert.AreEqual(TTermScreenBuffer.MaxHistory, Buffer.ScrollbackCount);
+    Assert.AreEqual('0', ScrollbackLine(Buffer, 0));
+    Assert.AreEqual('4999', ScrollbackLine(Buffer, TTermScreenBuffer.MaxHistory - 1));
+  finally
+    Buffer.Free;
+  end;
+end;
+
+procedure TTermScreenBufferTests.ScrollUp_PastHistoryCapacity_KeepsTheNewestLines;
+begin
+  const Buffer = CreateBufferWithScrolledLines(TTermScreenBuffer.MaxHistory + 3);
+  try
+    Assert.AreEqual(TTermScreenBuffer.MaxHistory, Buffer.ScrollbackCount);
+    Assert.AreEqual('3', ScrollbackLine(Buffer, 0));
+    Assert.AreEqual('4', ScrollbackLine(Buffer, 1));
+    Assert.AreEqual('5002', ScrollbackLine(Buffer, TTermScreenBuffer.MaxHistory - 1));
+  finally
+    Buffer.Free;
+  end;
+end;
+
+procedure TTermScreenBufferTests.VirtualCell_RowBeforeHistory_ReturnsEmptyCell;
+begin
+  const Buffer = CreateBufferWithScrolledLines(TTermScreenBuffer.MaxHistory + 3);
+  try
+    const Cell = Buffer.VirtualCell(-1, 0);
+
+    Assert.IsTrue(Cell.IsEmpty);
+  finally
+    Buffer.Free;
+  end;
 end;
 
 procedure TTermScreenBufferTests.TextBeforeCursor_CursorOnRow_ReturnsTheTextLeftOfIt(const Col: Integer; const Expected: string);

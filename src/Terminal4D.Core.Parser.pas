@@ -47,6 +47,7 @@ type
     FMouseSgr: Boolean;
     FColorSchemeNotify: Boolean;
     FSchemeIsDark: Boolean;
+    FAnswersLeft: Integer;
     FOnRespond: TProc<string>;
     FOnColorQuery: TTermColorQuery;
 
@@ -85,7 +86,8 @@ type
     procedure ReportDeviceStatus(const Params: TArray<Integer>);
     procedure ReportPrivateDeviceStatus(const Params: TArray<Integer>);
     procedure ReportDeviceAttributes;
-    procedure RespondColorScheme;
+    function ColorSchemeReport: string;
+    procedure Answer(const Reply: string);
     procedure Respond(const Data: string);
 
     function ParseCsiParams: TArray<Integer>;
@@ -93,9 +95,14 @@ type
     function IsDigitsOnly(const Text: string): Boolean;
     function ParamOr(const Params: TArray<Integer>; const Index: Integer; const Default: Integer): Integer;
 
+  public const
+    MaxAnswersPerProcess = 32;
+
   public
     constructor Create(const Emulator: TTermEmulator);
 
+    // Answers at most MaxAnswersPerProcess queries in Data and ignores the
+    // rest, so the answers stay small next to the output that asks for them.
     procedure Process(const Data: string);
 
     // Updates the color scheme reported to the child application; sends an
@@ -131,6 +138,7 @@ end;
 
 procedure TTermParser.Process(const Data: string);
 begin
+  FAnswersLeft := MaxAnswersPerProcess;
   for var Ch in Data do
   begin
     ProcessChar(Ch);
@@ -274,7 +282,8 @@ begin
   var R := Color and $FF;
   var G := (Color shr 8) and $FF;
   var B := (Color shr 16) and $FF;
-  Respond(Format('%s]%d;rgb:%.2x%.2x/%.2x%.2x/%.2x%.2x%s', [Esc, Command, R, R, G, G, B, B, Terminator]));
+  const Reply = Format('%s]%d;rgb:%.2x%.2x/%.2x%.2x/%.2x%.2x%s', [Esc, Command, R, R, G, G, B, B, Terminator]);
+  Answer(Reply);
 end;
 
 procedure TTermParser.ProcessCharset(const Ch: Char);
@@ -566,11 +575,12 @@ procedure TTermParser.ReportDeviceStatus(const Params: TArray<Integer>);
 begin
   var Request := ParamOr(Params, 0, 0);
   case Request of
-    5: Respond(Esc + '[0n');
+    5: Answer(Esc + '[0n');
     6:
     begin
       var Buffer := ActiveBuffer;
-      Respond(Format('%s[%d;%dR', [Esc, Buffer.Cursor.Row + 1, Buffer.Cursor.Col + 1]));
+      const CursorPosition = Format('%s[%d;%dR', [Esc, Buffer.Cursor.Row + 1, Buffer.Cursor.Col + 1]);
+      Answer(CursorPosition);
     end;
   end;
 end;
@@ -578,17 +588,20 @@ end;
 procedure TTermParser.ReportPrivateDeviceStatus(const Params: TArray<Integer>);
 begin
   var Request := ParamOr(Params, 0, 0);
-  case Request of
-    996: RespondColorScheme;
-  end;
+  const IsColorSchemeQuery = (Request = 996);
+  if not IsColorSchemeQuery then
+    Exit;
+
+  const Report = ColorSchemeReport;
+  Answer(Report);
 end;
 
-procedure TTermParser.RespondColorScheme;
+function TTermParser.ColorSchemeReport: string;
 begin
   var SchemeCode := 2;
   if FSchemeIsDark then
     SchemeCode := 1;
-  Respond(Format('%s[?997;%dn', [Esc, SchemeCode]));
+  Result := Format('%s[?997;%dn', [Esc, SchemeCode]);
 end;
 
 procedure TTermParser.SetColorScheme(const IsDark: Boolean);
@@ -597,13 +610,26 @@ begin
     Exit;
 
   FSchemeIsDark := IsDark;
-  if FColorSchemeNotify then
-    RespondColorScheme;
+  if not FColorSchemeNotify then
+    Exit;
+
+  const Report = ColorSchemeReport;
+  Respond(Report);
 end;
 
 procedure TTermParser.ReportDeviceAttributes;
 begin
-  Respond(Esc + '[?1;2c');
+  Answer(Esc + '[?1;2c');
+end;
+
+procedure TTermParser.Answer(const Reply: string);
+begin
+  const MayAnswer = (FAnswersLeft > 0);
+  if not MayAnswer then
+    Exit;
+
+  Dec(FAnswersLeft);
+  Respond(Reply);
 end;
 
 procedure TTermParser.Respond(const Data: string);

@@ -23,6 +23,15 @@ type
 
     [Test]
     procedure Feed_IncompleteTail_HoldsUntilCompleted;
+
+    [Test]
+    procedure Feed_InvalidByte_DecodesToReplacementCharacter;
+
+    [Test]
+    procedure Feed_LeadByteWithoutContinuation_KeepsTheTextAfterIt;
+
+    [Test]
+    procedure Feed_ValidSequenceAfterInvalidByte_DecodesTheSequence;
   end;
 
 implementation
@@ -78,6 +87,44 @@ begin
     var Chunk := Decoder.Feed(Bytes([Ord('A'), $E2, $82]));
     Assert.AreEqual('A', Chunk, 'Only the complete ASCII byte is returned');
     Assert.AreEqual(#$20AC, Decoder.Feed(Bytes([$AC])), 'Euro sign completed by final byte');
+  finally
+    Decoder.Free;
+  end;
+end;
+
+procedure TTermUtf8DecoderTests.Feed_InvalidByte_DecodesToReplacementCharacter;
+begin
+  const Decoder = TTermUtf8Decoder.Create;
+  try
+    const Text = Decoder.Feed(Bytes([Ord('A'), $FF, Ord('B')]));
+
+    Assert.AreEqual('A'#$FFFD'B', Text);
+  finally
+    Decoder.Free;
+  end;
+end;
+
+procedure TTermUtf8DecoderTests.Feed_LeadByteWithoutContinuation_KeepsTheTextAfterIt;
+begin
+  const Decoder = TTermUtf8Decoder.Create;
+  try
+    const Text = Decoder.Feed(Bytes([$C3, Ord('A'), Ord('B')]));
+
+    Assert.AreEqual(#$FFFD'AB', Text);
+  finally
+    Decoder.Free;
+  end;
+end;
+
+procedure TTermUtf8DecoderTests.Feed_ValidSequenceAfterInvalidByte_DecodesTheSequence;
+begin
+  const Decoder = TTermUtf8Decoder.Create;
+  try
+    Decoder.Feed(Bytes([$FF]));
+
+    const Text = Decoder.Feed(Bytes([$C3, $A9]));
+
+    Assert.AreEqual(#$00E9, Text);
   finally
     Decoder.Free;
   end;
