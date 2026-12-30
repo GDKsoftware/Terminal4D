@@ -26,6 +26,10 @@ type
     function Buffer: TTermScreenBuffer;
     function CellText(const Row: Integer; const Col: Integer): string;
     function CellStyle(const Row: Integer; const Col: Integer): TTermCellStyle;
+    function LabelledRows: string;
+    function FirstColumn: string;
+    function FilledScreen: string;
+    function CellMap: string;
     function CountAnswers(const Queries: string): Integer;
     function DeviceAttributeQueries(const Count: Integer): string;
 
@@ -145,6 +149,59 @@ type
     procedure Process_HugeScrollUpCount_ScrollsRegionOnce;
 
     [Test]
+    [TestCase('ScrollUpDefault', '[S,BCDE.')]
+    [TestCase('ScrollUpZero', '[0S,BCDE.')]
+    [TestCase('ScrollUpTwo', '[2S,CDE..')]
+    [TestCase('ScrollUpAboveHeight', '[999S,.....')]
+    [TestCase('ScrollDownDefault', '[T,.ABCD')]
+    [TestCase('ScrollDownTwo', '[2T,..ABC')]
+    [TestCase('ScrollDownAboveHeight', '[999T,.....')]
+    [TestCase('InsertLineDefault', '[L,A.BCD')]
+    [TestCase('InsertLineTwo', '[2L,A..BC')]
+    [TestCase('InsertLineAboveHeight', '[999L,A....')]
+    [TestCase('DeleteLineDefault', '[M,ACDE.')]
+    [TestCase('DeleteLineTwo', '[2M,ADE..')]
+    [TestCase('DeleteLineAboveHeight', '[999M,A....')]
+    procedure Process_LineMoveWithCursorOnSecondRow_MovesTheRows(const Sequence: string; const ExpectedScreen: string);
+
+    [Test]
+    [TestCase('ScrollUp', '[S,ACD.E')]
+    [TestCase('ScrollDown', '[T,A.BCE')]
+    [TestCase('InsertLine', '[L,AB.CE')]
+    [TestCase('DeleteLine', '[M,ABD.E')]
+    procedure Process_LineMoveInScrollRegion_LeavesTheRowsOutsideIt(const Sequence: string; const ExpectedScreen: string);
+
+    [Test]
+    procedure Process_ScrollUpOnAlternateScreen_AddsNoScrollback;
+
+    [Test]
+    [TestCase('EraseDisplayBelow', '[J,XXXXXXXXXX/XXXXXXXXXX/XXX#######/##########/##########')]
+    [TestCase('EraseDisplayAbove', '[1J,##########/##########/####XXXXXX/XXXXXXXXXX/XXXXXXXXXX')]
+    [TestCase('EraseDisplayAll', '[2J,##########/##########/##########/##########/##########')]
+    [TestCase('EraseLineToEnd', '[K,XXXXXXXXXX/XXXXXXXXXX/XXX#######/XXXXXXXXXX/XXXXXXXXXX')]
+    [TestCase('EraseLineToStart', '[1K,XXXXXXXXXX/XXXXXXXXXX/####XXXXXX/XXXXXXXXXX/XXXXXXXXXX')]
+    [TestCase('EraseLineAll', '[2K,XXXXXXXXXX/XXXXXXXXXX/##########/XXXXXXXXXX/XXXXXXXXXX')]
+    [TestCase('EraseTwoChars', '[2X,XXXXXXXXXX/XXXXXXXXXX/XXX##XXXXX/XXXXXXXXXX/XXXXXXXXXX')]
+    [TestCase('EraseCharsPastTheEnd', '[999X,XXXXXXXXXX/XXXXXXXXXX/XXX#######/XXXXXXXXXX/XXXXXXXXXX')]
+    [TestCase('InsertTwoChars', '[2@,XXXXXXXXXX/XXXXXXXXXX/XXX##XXXXX/XXXXXXXXXX/XXXXXXXXXX')]
+    [TestCase('DeleteTwoChars', '[2P,XXXXXXXXXX/XXXXXXXXXX/XXXXXXXX##/XXXXXXXXXX/XXXXXXXXXX')]
+    procedure Process_EraseWithBackgroundColour_GivesTheErasedCellsThatColour(const Sequence: string; const ExpectedCells: string);
+
+    [Test]
+    [TestCase('EraseDisplayBelow', '[J,XXXXXXXXXX/XXXXXXXXXX/XXX......./........../..........')]
+    [TestCase('EraseDisplayAbove', '[1J,........../........../....XXXXXX/XXXXXXXXXX/XXXXXXXXXX')]
+    [TestCase('EraseDisplayAll', '[2J,........../........../........../........../..........')]
+    [TestCase('EraseLineAll', '[2K,XXXXXXXXXX/XXXXXXXXXX/........../XXXXXXXXXX/XXXXXXXXXX')]
+    [TestCase('EraseCharsPastTheEnd', '[999X,XXXXXXXXXX/XXXXXXXXXX/XXX......./XXXXXXXXXX/XXXXXXXXXX')]
+    procedure Process_EraseWithDefaultColours_LeavesEmptyCells(const Sequence: string; const ExpectedCells: string);
+
+    [Test]
+    procedure Process_EraseDisplayAfterColouredErase_LeavesEmptyCells;
+
+    [Test]
+    procedure Process_TextOnErasedDisplay_ShowsTheText;
+
+    [Test]
     procedure Process_Sgr256ColorOutOfRange_IsIgnored;
 
     [Test]
@@ -218,6 +275,72 @@ end;
 function TTermParserTests.CellStyle(const Row: Integer; const Col: Integer): TTermCellStyle;
 begin
   Result := Buffer.GetCell(TTermPosition.Create(Row, Col)).Style;
+end;
+
+// Text that puts the Nth letter on row N, so the first column shows where
+// each row ended up.
+function TTermParserTests.LabelledRows: string;
+begin
+  Result := Esc + '[H';
+  for var Row := 0 to Rows - 1 do
+  begin
+    const RowLabel = Chr(Ord('A') + Row);
+    Result := Result + Format('%s[%d;1H%s', [Esc, Row + 1, RowLabel]);
+  end;
+end;
+
+function TTermParserTests.FirstColumn: string;
+begin
+  Result := '';
+  for var Row := 0 to Rows - 1 do
+  begin
+    const Text = CellText(Row, 0);
+    if Text.IsEmpty then
+      Result := Result + '.'
+    else
+      Result := Result + Text;
+  end;
+end;
+
+// Text that puts an X in every cell and leaves the cursor on the fourth cell
+// of the third row.
+function TTermParserTests.FilledScreen: string;
+begin
+  const FullRow = StringOfChar('X', Cols);
+  Result := '';
+  for var Row := 0 to Rows - 1 do
+  begin
+    Result := Result + Format('%s[%d;1H%s', [Esc, Row + 1, FullRow]);
+  end;
+  Result := Result + Esc + '[3;4H';
+end;
+
+// One character per cell, rows separated by a slash: the text of the cell, a
+// dot for a cell without text, and # for a cell without text that has the
+// red background.
+function TTermParserTests.CellMap: string;
+begin
+  const Red = TTermColor.CreateIndexed(1);
+  Result := '';
+  for var Row := 0 to Rows - 1 do
+  begin
+    const StartsNewRow = (Row > 0);
+    if StartsNewRow then
+      Result := Result + '/';
+
+    for var Col := 0 to Cols - 1 do
+    begin
+      const Text = CellText(Row, Col);
+      const Background = CellStyle(Row, Col).Background;
+      const HasRedBackground = (Background = Red);
+      if not Text.IsEmpty then
+        Result := Result + Text
+      else if HasRedBackground then
+        Result := Result + '#'
+      else
+        Result := Result + '.';
+    end;
+  end;
 end;
 
 procedure TTermParserTests.Process_PlainText_WritesToBuffer;
@@ -574,6 +697,87 @@ begin
 
   Assert.AreEqual('', CellText(0, 0));
   Assert.AreEqual(Rows, Buffer.ScrollbackCount);
+end;
+
+procedure TTermParserTests.Process_LineMoveWithCursorOnSecondRow_MovesTheRows(const Sequence: string; const ExpectedScreen: string);
+begin
+  FParser.Process(LabelledRows);
+  FParser.Process(Esc + '[2;1H');
+
+  FParser.Process(Esc + Sequence);
+
+  Assert.AreEqual(ExpectedScreen, FirstColumn);
+end;
+
+procedure TTermParserTests.Process_LineMoveInScrollRegion_LeavesTheRowsOutsideIt(const Sequence: string; const ExpectedScreen: string);
+begin
+  FParser.Process(LabelledRows);
+  FParser.Process(Esc + '[2;4r');
+  FParser.Process(Esc + '[3;1H');
+
+  FParser.Process(Esc + Sequence);
+
+  Assert.AreEqual(ExpectedScreen, FirstColumn);
+  Assert.AreEqual(0, Buffer.ScrollbackCount);
+end;
+
+procedure TTermParserTests.Process_ScrollUpOnAlternateScreen_AddsNoScrollback;
+begin
+  FParser.Process(LabelledRows);
+  FParser.Process(Esc + '[?1049h');
+  FParser.Process(LabelledRows);
+
+  FParser.Process(Esc + '[2S');
+
+  Assert.AreEqual('CDE..', FirstColumn);
+  Assert.AreEqual(0, FEmulator.AlternateBuffer.ScrollbackCount);
+  Assert.AreEqual(0, FEmulator.PrimaryBuffer.ScrollbackCount);
+
+  FParser.Process(Esc + '[?1049l');
+  Assert.AreEqual('ABCDE', FirstColumn, 'Primary content restored');
+end;
+
+procedure TTermParserTests.Process_EraseWithBackgroundColour_GivesTheErasedCellsThatColour(const Sequence: string; const ExpectedCells: string);
+begin
+  FParser.Process(FilledScreen);
+  FParser.Process(Esc + '[41m');
+
+  FParser.Process(Esc + Sequence);
+
+  Assert.AreEqual(ExpectedCells, CellMap);
+end;
+
+procedure TTermParserTests.Process_EraseWithDefaultColours_LeavesEmptyCells(const Sequence: string; const ExpectedCells: string);
+begin
+  FParser.Process(FilledScreen);
+
+  FParser.Process(Esc + Sequence);
+
+  Assert.AreEqual(ExpectedCells, CellMap);
+end;
+
+procedure TTermParserTests.Process_EraseDisplayAfterColouredErase_LeavesEmptyCells;
+begin
+  FParser.Process(FilledScreen);
+  FParser.Process(Esc + '[2J');
+  FParser.Process(Esc + '[41m' + Esc + '[K');
+  Assert.AreEqual('........../........../...#######/........../..........', CellMap);
+
+  FParser.Process(Esc + '[m' + Esc + '[2J');
+
+  Assert.AreEqual('........../........../........../........../..........', CellMap);
+end;
+
+procedure TTermParserTests.Process_TextOnErasedDisplay_ShowsTheText;
+begin
+  FParser.Process(FilledScreen);
+  FParser.Process(Esc + '[2J');
+
+  FParser.Process('AB');
+  Assert.AreEqual('........../........../...AB...../........../..........', CellMap);
+
+  FParser.Process(Esc + '[2J');
+  Assert.AreEqual('........../........../........../........../..........', CellMap);
 end;
 
 procedure TTermParserTests.Process_Sgr256ColorOutOfRange_IsIgnored;

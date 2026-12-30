@@ -7,6 +7,7 @@ uses
   System.SysUtils,
   DUnitX.TestFramework,
   DUnitX.Loggers.Console,
+  Terminal4D.Testing.AllocationCounter in 'Terminal4D.Testing.AllocationCounter.pas',
   Terminal4D.Core.Defines in '..\src\Terminal4D.Core.Defines.pas',
   Terminal4D.Core.CharWidth in '..\src\Terminal4D.Core.CharWidth.pas',
   Terminal4D.Core.CharWidth.Tests in 'Terminal4D.Core.CharWidth.Tests.pas',
