@@ -14,6 +14,7 @@ type
   TLineMove = (ScrollUp, ScrollDown, InsertLines, DeleteLines);
   TCellWrite = (PutText, CombiningMark, InsertChars, DeleteChars, EraseChars, Clear, ClearLine, PutTextThenResize);
   TErase = (Clear, ClearLine, EraseChars);
+  TRowErase = (AtOnce, InTwoParts);
 
   [TestFixture]
   TTermScreenBufferTests = class
@@ -22,6 +23,9 @@ type
     DefaultCols = 10;
     CountAboveScreenHeight = 999;
     Repeats = 100;
+    // Wide enough for the cells of one row to span several memory pages.
+    ColsOfWatchedRows = 2000;
+    RowText = 'text';
 
   private
     FBuffer: TTermScreenBuffer;
@@ -45,6 +49,16 @@ type
     function HasOnlyUnusedCells: Boolean;
     procedure EraseEveryRow(const Erase: TErase; const EraseStyle: TTermCellStyle);
     function HasOnlyBlankCells(const BlankStyle: TTermCellStyle): Boolean;
+    function IsBlankCell(const Cell: TTermCell; const BlankStyle: TTermCellStyle): Boolean;
+    function ScreenCell(const Row: Integer; const Col: Integer): TTermCell;
+    function OtherVisibleStyle: TTermCellStyle;
+    procedure EraseRows(const RowErase: TRowErase; const EraseStyle: TTermCellStyle);
+    function CellsAfterErasing(const RowErase: TRowErase; const Action: TProc): string;
+    function DescribeCells: string;
+    function DescribeCell(const Cell: TTermCell): string;
+    function DescribeColor(const Color: TTermColor): string;
+    function CountWrittenPages(const Prepare: TProc; const Action: TProc): Integer;
+    procedure AssertAtMostOnePagePerRow(const WrittenPages: Integer);
 
   public
     [Setup]
@@ -273,6 +287,65 @@ type
     procedure Erase_Repeated_AllocatesNoMemory(const Erase: TErase);
 
     [Test]
+    procedure VirtualCell_RowErasedWithVisibleStyle_ReturnsBlankCellsOfThatStyle;
+
+    [Test]
+    procedure PutText_OnRowErasedWithVisibleStyle_KeepsThatStyleAroundTheText;
+
+    [Test]
+    procedure TextBeforeCursor_RowErasedWithVisibleStyle_ReturnsSpaces;
+
+    [Test]
+    procedure ScrollUp_RowErasedWithVisibleStyle_KeepsThatStyleInTheScrollback;
+
+    [Test]
+    procedure ScrollUp_ErasedRowsReturnFromFullScrollback_LeavesUnusedCells;
+
+    [Test]
+    [TestCase('PutText', 'PutText')]
+    [TestCase('CombiningMark', 'CombiningMark')]
+    [TestCase('InsertChars', 'InsertChars')]
+    [TestCase('DeleteChars', 'DeleteChars')]
+    [TestCase('EraseChars', 'EraseChars')]
+    [TestCase('Clear', 'Clear')]
+    [TestCase('ClearLine', 'ClearLine')]
+    [TestCase('PutTextThenResize', 'PutTextThenResize')]
+    procedure WriteCells_RowsErasedAtOnceOrInTwoParts_GivesTheSameCells(const Write: TCellWrite);
+
+    [Test]
+    [TestCase('ScrollUp', 'ScrollUp')]
+    [TestCase('ScrollDown', 'ScrollDown')]
+    [TestCase('InsertLines', 'InsertLines')]
+    [TestCase('DeleteLines', 'DeleteLines')]
+    procedure MoveLines_RowsErasedAtOnceOrInTwoParts_GivesTheSameCells(const Move: TLineMove);
+
+    [Test]
+    [TestCase('Wider', '5,14')]
+    [TestCase('Narrower', '5,6')]
+    [TestCase('MoreRows', '8,10')]
+    [TestCase('FewerRows', '3,10')]
+    procedure Resize_RowsErasedAtOnceOrInTwoParts_GivesTheSameCells(const NewRows: Integer; const NewCols: Integer);
+
+    [Test]
+    [TestCase('Clear', 'Clear')]
+    [TestCase('ClearLine', 'ClearLine')]
+    [TestCase('EraseChars', 'EraseChars')]
+    procedure Erase_RowsErasedWithThatStyleBefore_WritesAtMostOneMemoryPagePerRow(const Erase: TErase);
+
+    [Test]
+    [TestCase('Clear', 'Clear')]
+    [TestCase('ClearLine', 'ClearLine')]
+    [TestCase('EraseChars', 'EraseChars')]
+    procedure Erase_OneStyleAfterAnother_WritesAtMostOneMemoryPagePerRow(const Erase: TErase);
+
+    [Test]
+    [TestCase('ScrollUp', 'ScrollUp')]
+    [TestCase('ScrollDown', 'ScrollDown')]
+    [TestCase('InsertLines', 'InsertLines')]
+    [TestCase('DeleteLines', 'DeleteLines')]
+    procedure MoveLines_RowsErasedWithVisibleStyle_WritesAtMostOneMemoryPagePerRow(const Move: TLineMove);
+
+    [Test]
     [TestCase('StartOfRow', '0|', '|')]
     [TestCase('AfterText', '2|ab', '|')]
     [TestCase('PastWideCharacter', '5|ab'#$4E2D'c', '|')]
@@ -283,7 +356,8 @@ type
 implementation
 
 uses
-  Terminal4D.Testing.AllocationCounter;
+  Terminal4D.Testing.AllocationCounter,
+  Terminal4D.Testing.WriteWatch;
 
 procedure TTermScreenBufferTests.Setup;
 begin
@@ -1025,15 +1099,127 @@ begin
     for var Col := 0 to FBuffer.Size.Cols - 1 do
     begin
       const Cell = FBuffer.GetCell(TTermPosition.Create(Row, Col));
-      const IsBlank = (Cell.Text.IsEmpty and (Cell.Width = 1));
-      const HasTheStyle = ((Cell.Style.Foreground = BlankStyle.Foreground) and
-                           (Cell.Style.Background = BlankStyle.Background) and
-                           (Cell.Style.Attributes = BlankStyle.Attributes));
-      if not (IsBlank and HasTheStyle) then
+      if not IsBlankCell(Cell, BlankStyle) then
         Exit(False);
     end;
   end;
   Result := True;
+end;
+
+function TTermScreenBufferTests.IsBlankCell(const Cell: TTermCell; const BlankStyle: TTermCellStyle): Boolean;
+begin
+  const IsBlank = (Cell.Text.IsEmpty and (Cell.Width = 1));
+  const HasTheStyle = ((Cell.Style.Foreground = BlankStyle.Foreground) and
+                       (Cell.Style.Background = BlankStyle.Background) and
+                       (Cell.Style.Attributes = BlankStyle.Attributes));
+  Result := (IsBlank and HasTheStyle);
+end;
+
+function TTermScreenBufferTests.ScreenCell(const Row: Integer; const Col: Integer): TTermCell;
+begin
+  const Position = TTermPosition.Create(Row, Col);
+  Result := FBuffer.GetCell(Position);
+end;
+
+// A second style that differs from the default one and from VisibleStyle.
+function TTermScreenBufferTests.OtherVisibleStyle: TTermCellStyle;
+begin
+  Result := TTermCellStyle.CreateDefault;
+  Result.Background := TTermColor.CreateIndexed(4);
+  Result.Attributes := [TTermAttribute.Underline];
+end;
+
+// Gives every cell of the screen a blank cell of EraseStyle, with one call
+// for a whole row or with a call for its first cell and one for the rest.
+procedure TTermScreenBufferTests.EraseRows(const RowErase: TRowErase; const EraseStyle: TTermCellStyle);
+begin
+  const LastCol = FBuffer.Size.Cols - 1;
+  for var Row := 0 to FBuffer.Size.Rows - 1 do
+  begin
+    case RowErase of
+      TRowErase.AtOnce:
+        begin
+          FBuffer.ClearLine(Row, 0, LastCol, EraseStyle);
+        end;
+      TRowErase.InTwoParts:
+        begin
+          FBuffer.ClearLine(Row, 0, 0, EraseStyle);
+          FBuffer.ClearLine(Row, 1, LastCol, EraseStyle);
+        end;
+    else
+      raise ENotSupportedException.CreateFmt('Unsupported row erase: %d', [Ord(RowErase)]);
+    end;
+  end;
+end;
+
+// What a new buffer holds after text on every row, an erase of every row in
+// OtherVisibleStyle, and then Action.
+function TTermScreenBufferTests.CellsAfterErasing(const RowErase: TRowErase; const Action: TProc): string;
+begin
+  FreeAndNil(FBuffer);
+  const Size = TTermSize.Create(DefaultRows, DefaultCols);
+  FBuffer := TTermScreenBuffer.Create(Size);
+  PutOnEveryRow(RowText, Style);
+  EraseRows(RowErase, OtherVisibleStyle);
+
+  Action();
+
+  Result := DescribeCells;
+end;
+
+// The text, width and style of every cell of the scrollback and the screen.
+function TTermScreenBufferTests.DescribeCells: string;
+begin
+  Result := '';
+  const LastVirtualRow = FBuffer.ScrollbackCount + FBuffer.Size.Rows - 1;
+  for var VirtualRow := 0 to LastVirtualRow do
+  begin
+    for var Col := 0 to FBuffer.Size.Cols - 1 do
+    begin
+      const Cell = FBuffer.VirtualCell(VirtualRow, Col);
+      Result := Result + DescribeCell(Cell);
+    end;
+    Result := Result + sLineBreak;
+  end;
+end;
+
+function TTermScreenBufferTests.DescribeCell(const Cell: TTermCell): string;
+begin
+  const Foreground = DescribeColor(Cell.Style.Foreground);
+  const Background = DescribeColor(Cell.Style.Background);
+  const Attributes = Byte(Cell.Style.Attributes);
+  Result := Format('[%s|%d|%s|%s|%d]', [Cell.Text, Cell.Width, Foreground, Background, Attributes]);
+end;
+
+function TTermScreenBufferTests.DescribeColor(const Color: TTermColor): string;
+begin
+  Result := Format('%d.%d.%d.%d.%d', [Ord(Color.Kind), Color.Index, Color.Red, Color.Green, Color.Blue]);
+end;
+
+// The memory pages that Action writes in the cells of a buffer with rows of
+// ColsOfWatchedRows columns, after Prepare. The buffer lives inside the watch,
+// which has to see its rows being made and released.
+function TTermScreenBufferTests.CountWrittenPages(const Prepare: TProc; const Action: TProc): Integer;
+begin
+  FreeAndNil(FBuffer);
+  const SizeWithWatchedRows = TTermSize.Create(DefaultRows, ColsOfWatchedRows);
+  const Watch = TWriteWatch.Create;
+  try
+    FBuffer := TTermScreenBuffer.Create(SizeWithWatchedRows);
+    try
+      FBuffer.HistoryEnabled := False;
+      Prepare();
+      Watch.Reset;
+
+      Action();
+
+      Result := Watch.WrittenPages;
+    finally
+      FreeAndNil(FBuffer);
+    end;
+  finally
+    Watch.Free;
+  end;
 end;
 
 procedure TTermScreenBufferTests.Erase_StyledWideTextWithVisibleStyle_GivesEveryCellThatStyle(const Erase: TErase);
@@ -1123,6 +1309,202 @@ begin
     end);
 
   Assert.AreEqual(0, Allocations);
+end;
+
+procedure TTermScreenBufferTests.VirtualCell_RowErasedWithVisibleStyle_ReturnsBlankCellsOfThatStyle;
+begin
+  Put(RowText);
+
+  FBuffer.ClearLine(0, 0, DefaultCols - 1, VisibleStyle);
+
+  for var Col := 0 to DefaultCols - 1 do
+  begin
+    const Cell = FBuffer.VirtualCell(0, Col);
+    Assert.IsTrue(IsBlankCell(Cell, VisibleStyle));
+  end;
+  const CellPastTheRow = FBuffer.VirtualCell(0, DefaultCols);
+  Assert.IsTrue(IsUnusedCell(CellPastTheRow));
+end;
+
+procedure TTermScreenBufferTests.PutText_OnRowErasedWithVisibleStyle_KeepsThatStyleAroundTheText;
+begin
+  Put(RowText);
+  FBuffer.ClearLine(0, 0, DefaultCols - 1, VisibleStyle);
+  MoveCursor(0, 1);
+
+  Put('x');
+
+  const CellBefore = ScreenCell(0, 0);
+  const WrittenCell = ScreenCell(0, 1);
+  const CellAfter = ScreenCell(0, 2);
+  const LastCell = ScreenCell(0, DefaultCols - 1);
+  Assert.IsTrue(IsBlankCell(CellBefore, VisibleStyle));
+  Assert.AreEqual('x', WrittenCell.Text);
+  Assert.IsTrue(WrittenCell.Style.Background = Style.Background);
+  Assert.IsTrue(IsBlankCell(CellAfter, VisibleStyle));
+  Assert.IsTrue(IsBlankCell(LastCell, VisibleStyle));
+end;
+
+procedure TTermScreenBufferTests.TextBeforeCursor_RowErasedWithVisibleStyle_ReturnsSpaces;
+begin
+  Put(RowText);
+  FBuffer.ClearLine(0, 0, DefaultCols - 1, VisibleStyle);
+  MoveCursor(0, 3);
+
+  const Actual = FBuffer.TextBeforeCursor;
+
+  Assert.AreEqual('   ', Actual);
+end;
+
+procedure TTermScreenBufferTests.ScrollUp_RowErasedWithVisibleStyle_KeepsThatStyleInTheScrollback;
+begin
+  LabelRows;
+  FBuffer.ClearLine(0, 0, DefaultCols - 1, VisibleStyle);
+
+  FBuffer.ScrollUp(1);
+  FBuffer.Clear(Style);
+
+  Assert.AreEqual(1, FBuffer.ScrollbackCount);
+  for var Col := 0 to DefaultCols - 1 do
+  begin
+    const ScrolledCell = FBuffer.VirtualCell(0, Col);
+    Assert.IsTrue(IsBlankCell(ScrolledCell, VisibleStyle));
+  end;
+  Assert.IsTrue(HasOnlyUnusedCells);
+end;
+
+procedure TTermScreenBufferTests.ScrollUp_ErasedRowsReturnFromFullScrollback_LeavesUnusedCells;
+begin
+  FillScrollbackToCapacity;
+  PutOnEveryRow(RowText, Style);
+  FBuffer.Clear(VisibleStyle);
+
+  const ScrollsUntilTheRowsReturn = (TTermScreenBuffer.MaxHistory div DefaultRows) + 1;
+  for var Scroll := 1 to ScrollsUntilTheRowsReturn do
+  begin
+    FBuffer.ScrollUp(DefaultRows);
+    Assert.IsTrue(HasOnlyUnusedCells);
+  end;
+end;
+
+procedure TTermScreenBufferTests.WriteCells_RowsErasedAtOnceOrInTwoParts_GivesTheSameCells(const Write: TCellWrite);
+begin
+  const WriteCells: TProc =
+    procedure
+    begin
+      WriteOnEveryRow(Write);
+    end;
+
+  const Expected = CellsAfterErasing(TRowErase.InTwoParts, WriteCells);
+  const Actual = CellsAfterErasing(TRowErase.AtOnce, WriteCells);
+
+  Assert.AreEqual(Expected, Actual);
+end;
+
+procedure TTermScreenBufferTests.MoveLines_RowsErasedAtOnceOrInTwoParts_GivesTheSameCells(const Move: TLineMove);
+begin
+  const MoveTwoLinesAndWrite: TProc =
+    procedure
+    begin
+      MoveCursor(1, 0);
+      MoveLines(Move, 2);
+      Put('z');
+    end;
+
+  const Expected = CellsAfterErasing(TRowErase.InTwoParts, MoveTwoLinesAndWrite);
+  const Actual = CellsAfterErasing(TRowErase.AtOnce, MoveTwoLinesAndWrite);
+
+  Assert.AreEqual(Expected, Actual);
+end;
+
+procedure TTermScreenBufferTests.Resize_RowsErasedAtOnceOrInTwoParts_GivesTheSameCells(const NewRows: Integer; const NewCols: Integer);
+begin
+  const NewSize = TTermSize.Create(NewRows, NewCols);
+  const ScrollAndResize: TProc =
+    procedure
+    begin
+      FBuffer.ScrollUp(2);
+      FBuffer.Resize(NewSize);
+    end;
+
+  const Expected = CellsAfterErasing(TRowErase.InTwoParts, ScrollAndResize);
+  const Actual = CellsAfterErasing(TRowErase.AtOnce, ScrollAndResize);
+
+  Assert.AreEqual(Expected, Actual);
+end;
+
+// The cells of a row of ColsOfWatchedRows columns span several pages. The
+// first of them also holds the reference count of the cells and the style of
+// a blank row, so that page may get written.
+procedure TTermScreenBufferTests.AssertAtMostOnePagePerRow(const WrittenPages: Integer);
+begin
+  const StaysWithinOnePagePerRow = (WrittenPages <= DefaultRows);
+  const PagesWritten = Format('%d pages written for %d rows', [WrittenPages, DefaultRows]);
+  Assert.IsTrue(StaysWithinOnePagePerRow, PagesWritten);
+end;
+
+procedure TTermScreenBufferTests.Erase_RowsErasedWithThatStyleBefore_WritesAtMostOneMemoryPagePerRow(const Erase: TErase);
+begin
+  const UsedStyle = VisibleStyle;
+  const DefaultStyle = Style;
+  const FillAndEraseTheRows: TProc =
+    procedure
+    begin
+      PutOnEveryRow(RowText, DefaultStyle);
+      EraseEveryRow(Erase, UsedStyle);
+    end;
+  const EraseWithTheStyle: TProc =
+    procedure
+    begin
+      EraseEveryRow(Erase, UsedStyle);
+    end;
+
+  const WrittenPages = CountWrittenPages(FillAndEraseTheRows, EraseWithTheStyle);
+
+  AssertAtMostOnePagePerRow(WrittenPages);
+end;
+
+procedure TTermScreenBufferTests.Erase_OneStyleAfterAnother_WritesAtMostOneMemoryPagePerRow(const Erase: TErase);
+begin
+  const FirstStyle = VisibleStyle;
+  const SecondStyle = OtherVisibleStyle;
+  const DefaultStyle = Style;
+  const FillTheRows: TProc =
+    procedure
+    begin
+      PutOnEveryRow(RowText, DefaultStyle);
+    end;
+  const EraseWithEachStyle: TProc =
+    procedure
+    begin
+      EraseEveryRow(Erase, FirstStyle);
+      EraseEveryRow(Erase, SecondStyle);
+      EraseEveryRow(Erase, DefaultStyle);
+    end;
+
+  const WrittenPages = CountWrittenPages(FillTheRows, EraseWithEachStyle);
+
+  AssertAtMostOnePagePerRow(WrittenPages);
+end;
+
+procedure TTermScreenBufferTests.MoveLines_RowsErasedWithVisibleStyle_WritesAtMostOneMemoryPagePerRow(const Move: TLineMove);
+begin
+  const UsedStyle = VisibleStyle;
+  const FillAndEraseTheRows: TProc =
+    procedure
+    begin
+      PutOnEveryRow(RowText, UsedStyle);
+      FBuffer.Clear(UsedStyle);
+    end;
+  const MoveEveryLine: TProc =
+    procedure
+    begin
+      MoveLines(Move, CountAboveScreenHeight);
+    end;
+
+  const WrittenPages = CountWrittenPages(FillAndEraseTheRows, MoveEveryLine);
+
+  AssertAtMostOnePagePerRow(WrittenPages);
 end;
 
 procedure TTermScreenBufferTests.TextBeforeCursor_CursorOnRow_ReturnsTheTextLeftOfIt(const Col: Integer; const Expected: string);

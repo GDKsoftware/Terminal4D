@@ -10,12 +10,23 @@ uses
 type
   TTermScreenBuffer = class
   private type
+    // What a row shows. Written: its cells. Empty: an empty cell in every
+    // column. Blank: a blank cell in every column, in the style of the first
+    // cell.
+    TTermRowContent = (Written, Empty, Blank);
+
     TTermRow = record
       Cells: TArray<TTermCell>;
-      // True only while every cell equals TTermCell.CreateEmpty. Such a row is
-      // reused and erased as it is; every write to a cell goes through
-      // WritableCells, which sets it to False.
-      IsEmpty: Boolean;
+      // The cells of an empty or blank row are out of date, apart from the
+      // style that a blank row keeps in its first cell: CellAt answers for
+      // them, and WritableCells brings them up to date before the first
+      // write. That style lives in a cell to keep the row record small,
+      // because scrolling copies one record per row.
+      Content: TTermRowContent;
+
+      procedure MakeBlank(const Style: TTermCellStyle);
+      function IsBlankIn(const Style: TTermCellStyle): Boolean;
+      function CellAt(const Col: Integer): TTermCell;
     end;
 
   private
@@ -46,9 +57,8 @@ type
     function MoveToHistory(const Row: TTermRow): TTermRow;
     function RecycleRow(const Row: TTermRow): TTermRow;
     function CreateEmptyRow(const Cols: Integer): TTermRow;
+    function CreateResizedRow(const Row: TTermRow; const Cols: Integer): TTermRow;
     procedure BlankCells(const Row: Integer; const FromCol: Integer; const ToCol: Integer; const Style: TTermCellStyle);
-    function IsDefaultStyle(const Style: TTermCellStyle): Boolean;
-    procedure EmptyCells(const Cells: TArray<TTermCell>);
     procedure FillCells(const Cells: TArray<TTermCell>; const FromCol: Integer; const ToCol: Integer; const Cell: TTermCell);
     procedure GuardSize(const Size: TTermSize);
     procedure GuardPosition(const Position: TTermPosition);
@@ -100,6 +110,49 @@ uses
   System.SysUtils,
   System.Math,
   Terminal4D.Core.CharWidth;
+
+{ TTermScreenBuffer.TTermRow }
+
+procedure TTermScreenBuffer.TTermRow.MakeBlank(const Style: TTermCellStyle);
+begin
+  Content := TTermRowContent.Blank;
+  Cells[0].Style := Style;
+end;
+
+// True for a row that shows a blank cell of Style in every column. An empty
+// cell is a blank cell of the default style.
+function TTermScreenBuffer.TTermRow.IsBlankIn(const Style: TTermCellStyle): Boolean;
+begin
+  const HasCellsOfItsOwn = (Content = TTermRowContent.Written);
+  if HasCellsOfItsOwn then
+    Exit(False);
+
+  const ShownCell = CellAt(0);
+  Result := ((ShownCell.Style.Foreground = Style.Foreground) and
+             (ShownCell.Style.Background = Style.Background) and
+             (ShownCell.Style.Attributes = Style.Attributes));
+end;
+
+// The cell at Col, or an empty cell when the row has no such column.
+function TTermScreenBuffer.TTermRow.CellAt(const Col: Integer): TTermCell;
+begin
+  const IsInRow = ((Col >= 0) and (Col < Length(Cells)));
+  if not IsInRow then
+  begin
+    Result := TTermCell.CreateEmpty;
+    Exit;
+  end;
+
+  case Content of
+    TTermRowContent.Written : Result := Cells[Col];
+    TTermRowContent.Empty   : Result := TTermCell.CreateEmpty;
+    TTermRowContent.Blank   : Result := TTermCell.CreateBlank(Cells[0].Style);
+  else
+    raise ENotSupportedException.CreateFmt('Unsupported row content: %d', [Ord(Content)]);
+  end;
+end;
+
+{ TTermScreenBuffer }
 
 constructor TTermScreenBuffer.Create(const Size: TTermSize);
 begin
@@ -192,17 +245,25 @@ begin
   if not HasPreviousCell then
     Exit;
 
-  const CombinedText = FRows[FCursor.Row].Cells[TargetCol].Text + Text;
+  const PreviousCell = FRows[FCursor.Row].CellAt(TargetCol);
+  const CombinedText = PreviousCell.Text + Text;
   const FitsInCell = (CombinedText.Length <= MaxCellTextLength);
   if FitsInCell then
     WritableCells(FCursor.Row)[TargetCol].Text := CombinedText;
 end;
 
-// The cells of a screen row, for a caller that writes to them.
+// The cells of a screen row, for a caller that writes to them. An empty or
+// blank row gets the cell that it shows written to every column first.
 function TTermScreenBuffer.WritableCells(const Row: Integer): TArray<TTermCell>;
 begin
-  FRows[Row].IsEmpty := False;
   Result := FRows[Row].Cells;
+  const HasCurrentCells = (FRows[Row].Content = TTermRowContent.Written);
+  if HasCurrentCells then
+    Exit;
+
+  const ShownCell = FRows[Row].CellAt(0);
+  FillCells(Result, 0, Length(Result) - 1, ShownCell);
+  FRows[Row].Content := TTermRowContent.Written;
 end;
 
 procedure TTermScreenBuffer.CarriageReturn;
@@ -375,9 +436,9 @@ begin
   FHistory[Slot] := Row;
 end;
 
-// Returns Row with every cell empty. A line of the scrollback keeps the width
-// the screen had when it scrolled off; such a row is replaced by a new one of
-// the current width.
+// Returns Row as an empty row. A line of the scrollback keeps the width the
+// screen had when it scrolled off; such a row is replaced by a new one of the
+// current width.
 function TTermScreenBuffer.RecycleRow(const Row: TTermRow): TTermRow;
 begin
   const HasCurrentWidth = (Length(Row.Cells) = FSize.Cols);
@@ -388,11 +449,7 @@ begin
   end;
 
   Result := Row;
-  if Result.IsEmpty then
-    Exit;
-
-  EmptyCells(Result.Cells);
-  Result.IsEmpty := True;
+  Result.Content := TTermRowContent.Empty;
 end;
 
 function TTermScreenBuffer.ScrollbackCount: Integer;
@@ -406,23 +463,23 @@ begin
   if IsBeforeHistory then
     Exit(TTermCell.CreateEmpty);
 
-  var SourceRow: TArray<TTermCell>;
-  if VirtualRow < FHistoryCount then
-    SourceRow := FHistory[(FHistoryStart + VirtualRow) mod MaxHistory].Cells
-  else
+  const IsInHistory = (VirtualRow < FHistoryCount);
+  if IsInHistory then
   begin
-    var ScreenRow := VirtualRow - FHistoryCount;
-    var InScreen := (ScreenRow < FSize.Rows);
-    if not InScreen then
-      Exit(TTermCell.CreateEmpty);
-    SourceRow := FRows[ScreenRow].Cells;
+    const Slot = (FHistoryStart + VirtualRow) mod MaxHistory;
+    Result := FHistory[Slot].CellAt(Col);
+    Exit;
   end;
 
-  var InRow := ((Col >= 0) and (Col < Length(SourceRow)));
-  if InRow then
-    Result := SourceRow[Col]
-  else
+  const ScreenRow = VirtualRow - FHistoryCount;
+  const IsOnScreen = (ScreenRow < FSize.Rows);
+  if not IsOnScreen then
+  begin
     Result := TTermCell.CreateEmpty;
+    Exit;
+  end;
+
+  Result := FRows[ScreenRow].CellAt(Col);
 end;
 
 procedure TTermScreenBuffer.InsertChars(const Count: Integer; const Style: TTermCellStyle);
@@ -473,30 +530,25 @@ begin
   BlankCells(Row, FromCol, ToCol, Style);
 end;
 
-// Makes the cells FromCol to ToCol of a screen row blank cells of Style. A
-// blank cell of the default style is an empty cell, so an empty row stays as
-// it is, and a row that gets such cells from end to end becomes an empty row.
+// Makes the cells FromCol to ToCol of a screen row blank cells of Style. A row
+// that gets them from end to end becomes a blank row, which takes one write
+// for the whole row, and a row that is blank in Style already stays as it is.
 procedure TTermScreenBuffer.BlankCells(const Row: Integer; const FromCol: Integer; const ToCol: Integer; const Style: TTermCellStyle);
 begin
-  const MakesEmptyCells = IsDefaultStyle(Style);
-  const IsAlreadyBlank = (MakesEmptyCells and FRows[Row].IsEmpty);
+  const CoversTheRow = ((FromCol = 0) and (ToCol = FSize.Cols - 1));
+  if CoversTheRow then
+  begin
+    FRows[Row].MakeBlank(Style);
+    Exit;
+  end;
+
+  const IsAlreadyBlank = FRows[Row].IsBlankIn(Style);
   if IsAlreadyBlank then
     Exit;
 
   const Cells = WritableCells(Row);
   const BlankCell = TTermCell.CreateBlank(Style);
   FillCells(Cells, FromCol, ToCol, BlankCell);
-
-  const CoversTheRow = ((FromCol = 0) and (ToCol = FSize.Cols - 1));
-  FRows[Row].IsEmpty := (MakesEmptyCells and CoversTheRow);
-end;
-
-function TTermScreenBuffer.IsDefaultStyle(const Style: TTermCellStyle): Boolean;
-begin
-  const DefaultStyle = TTermCellStyle.CreateDefault;
-  Result := ((Style.Foreground = DefaultStyle.Foreground) and
-             (Style.Background = DefaultStyle.Background) and
-             (Style.Attributes = DefaultStyle.Attributes));
 end;
 
 procedure TTermScreenBuffer.Resize(const NewSize: TTermSize);
@@ -506,17 +558,11 @@ begin
   SetLength(NewRows, NewSize.Rows);
   for var Row := 0 to NewSize.Rows - 1 do
   begin
-    NewRows[Row] := CreateEmptyRow(NewSize.Cols);
-    var CanCopyRow := (Row < FSize.Rows);
-    if CanCopyRow then
-    begin
-      var ColsToCopy := Min(FSize.Cols, NewSize.Cols);
-      for var Col := 0 to ColsToCopy - 1 do
-      begin
-        NewRows[Row].Cells[Col] := FRows[Row].Cells[Col];
-      end;
-      NewRows[Row].IsEmpty := FRows[Row].IsEmpty;
-    end;
+    const IsExistingRow = (Row < FSize.Rows);
+    if IsExistingRow then
+      NewRows[Row] := CreateResizedRow(FRows[Row], NewSize.Cols)
+    else
+      NewRows[Row] := CreateEmptyRow(NewSize.Cols);
   end;
   FRows := NewRows;
   FSpareRows := nil;
@@ -528,10 +574,31 @@ begin
   FCursor.Col := ClampCol(FCursor.Col);
 end;
 
+// A row of Cols columns with the content of Row: the cells that fit, and
+// empty cells in the columns that Row does not have.
+function TTermScreenBuffer.CreateResizedRow(const Row: TTermRow; const Cols: Integer): TTermRow;
+begin
+  Result := CreateEmptyRow(Cols);
+  const DefaultStyle = TTermCellStyle.CreateDefault;
+  const IsEmptyRow = Row.IsBlankIn(DefaultStyle);
+  if IsEmptyRow then
+    Exit;
+
+  const ColsToCopy = Min(Length(Row.Cells), Cols);
+  for var Col := 0 to ColsToCopy - 1 do
+  begin
+    Result.Cells[Col] := Row.CellAt(Col);
+  end;
+
+  const EmptyCell = TTermCell.CreateEmpty;
+  FillCells(Result.Cells, ColsToCopy, Cols - 1, EmptyCell);
+  Result.Content := TTermRowContent.Written;
+end;
+
 function TTermScreenBuffer.GetCell(const Position: TTermPosition): TTermCell;
 begin
   GuardPosition(Position);
-  Result := FRows[Position.Row].Cells[Position.Col];
+  Result := FRows[Position.Row].CellAt(Position.Col);
 end;
 
 function TTermScreenBuffer.TextBeforeCursor: string;
@@ -540,7 +607,7 @@ begin
 
   for var Col := 0 to FCursor.Col - 1 do
   begin
-    const Cell = FRows[FCursor.Row].Cells[Col];
+    const Cell = FRows[FCursor.Row].CellAt(Col);
     if Cell.IsSpacer then
       Continue;
 
@@ -555,19 +622,12 @@ function TTermScreenBuffer.CreateEmptyRow(const Cols: Integer): TTermRow;
 begin
   Result := Default(TTermRow);
   SetLength(Result.Cells, Cols);
-  EmptyCells(Result.Cells);
-  Result.IsEmpty := True;
-end;
-
-procedure TTermScreenBuffer.EmptyCells(const Cells: TArray<TTermCell>);
-begin
-  const EmptyCell = TTermCell.CreateEmpty;
-  FillCells(Cells, 0, Length(Cells) - 1, EmptyCell);
+  Result.Content := TTermRowContent.Empty;
 end;
 
 // Makes the cells FromCol to ToCol equal to Cell. It assigns the fields one
-// by one: copying a whole cell costs several times as much, and a scroll or
-// erase command can pass every row of the screen through here.
+// by one: copying a whole cell costs several times as much, and every first
+// write to an empty or blank row passes the whole row through here.
 procedure TTermScreenBuffer.FillCells(const Cells: TArray<TTermCell>; const FromCol: Integer; const ToCol: Integer; const Cell: TTermCell);
 begin
   for var Col := FromCol to ToCol do

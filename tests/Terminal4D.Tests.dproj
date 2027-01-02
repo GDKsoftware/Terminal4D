@@ -66,6 +66,8 @@
             <MainSource>MainSource</MainSource>
         </DelphiCompile>
         <DCCReference Include="Terminal4D.Testing.AllocationCounter.pas"/>
+        <DCCReference Include="Terminal4D.Testing.WriteWatch.pas"/>
+        <DCCReference Include="Terminal4D.Testing.WriteWatch.Tests.pas"/>
         <DCCReference Include="..\src\Terminal4D.Core.Defines.pas"/>
         <DCCReference Include="..\src\Terminal4D.Core.CharWidth.pas"/>
         <DCCReference Include="Terminal4D.Core.CharWidth.Tests.pas"/>

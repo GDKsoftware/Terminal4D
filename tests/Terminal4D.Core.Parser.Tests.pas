@@ -18,6 +18,8 @@ type
     Esc = #27;
     Rows = 5;
     Cols = 10;
+    EraseDisplayInRed = Esc + '[41m' + Esc + '[2J';
+    RedCellsExceptBottomRow = '##########/##########/##########/##########/..........';
 
   private
     FEmulator: TTermEmulator;
@@ -200,6 +202,25 @@ type
 
     [Test]
     procedure Process_TextOnErasedDisplay_ShowsTheText;
+
+    [Test]
+    procedure Process_TextOnColouredErasedDisplay_KeepsTheColourAroundTheText;
+
+    [Test]
+    [TestCase('ScrollUp', '[S,##########/##########/##########/##########/..........')]
+    [TestCase('ScrollDown', '[T,........../##########/##########/##########/##########')]
+    [TestCase('InsertLine', '[L,##########/##########/........../##########/##########')]
+    [TestCase('DeleteLine', '[M,##########/##########/##########/##########/..........')]
+    procedure Process_LineMoveOnColouredErasedDisplay_AddsEmptyRows(const Sequence: string; const ExpectedCells: string);
+
+    [Test]
+    procedure Process_LineFeedOnColouredErasedDisplay_KeepsTheColourInTheScrollback;
+
+    [Test]
+    procedure Process_EraseDisplayWithAttributes_GivesTheCellsThoseAttributes;
+
+    [Test]
+    procedure Process_ColouredEraseOnAlternateScreen_LeavesThePrimaryScreen;
 
     [Test]
     procedure Process_Sgr256ColorOutOfRange_IsIgnored;
@@ -778,6 +799,72 @@ begin
 
   FParser.Process(Esc + '[2J');
   Assert.AreEqual('........../........../........../........../..........', CellMap);
+end;
+
+procedure TTermParserTests.Process_TextOnColouredErasedDisplay_KeepsTheColourAroundTheText;
+begin
+  FParser.Process(FilledScreen);
+  FParser.Process(EraseDisplayInRed);
+
+  FParser.Process('AB');
+  Assert.AreEqual('##########/##########/###AB#####/##########/##########', CellMap);
+
+  FParser.Process(Esc + '[m' + Esc + '[K');
+  Assert.AreEqual('##########/##########/###AB...../##########/##########', CellMap);
+end;
+
+procedure TTermParserTests.Process_LineMoveOnColouredErasedDisplay_AddsEmptyRows(const Sequence: string; const ExpectedCells: string);
+begin
+  FParser.Process(FilledScreen);
+  FParser.Process(EraseDisplayInRed);
+
+  FParser.Process(Esc + Sequence);
+
+  Assert.AreEqual(ExpectedCells, CellMap);
+end;
+
+procedure TTermParserTests.Process_LineFeedOnColouredErasedDisplay_KeepsTheColourInTheScrollback;
+begin
+  const Red = TTermColor.CreateIndexed(1);
+  FParser.Process(FilledScreen);
+  FParser.Process(EraseDisplayInRed);
+
+  const LineFeedOnBottomRow = Format('%s[%d;1H'#10, [Esc, Rows]);
+  FParser.Process(LineFeedOnBottomRow);
+
+  Assert.AreEqual(1, Buffer.ScrollbackCount);
+  for var Col := 0 to Cols - 1 do
+  begin
+    const ScrolledCell = Buffer.VirtualCell(0, Col);
+    Assert.IsTrue(ScrolledCell.Text.IsEmpty);
+    Assert.IsTrue(ScrolledCell.Style.Background = Red);
+  end;
+  Assert.AreEqual(RedCellsExceptBottomRow, CellMap);
+end;
+
+procedure TTermParserTests.Process_EraseDisplayWithAttributes_GivesTheCellsThoseAttributes;
+begin
+  FParser.Process(FilledScreen);
+
+  FParser.Process(Esc + '[1;7;32m' + Esc + '[2J');
+
+  const ErasedStyle = CellStyle(Rows - 1, Cols - 1);
+  Assert.IsTrue(ErasedStyle.Attributes = [TTermAttribute.Bold, TTermAttribute.Inverse]);
+  Assert.IsTrue(ErasedStyle.Foreground = TTermColor.CreateIndexed(2));
+  Assert.IsTrue(ErasedStyle.Background = TTermColor.CreateDefault);
+  Assert.AreEqual('', CellText(Rows - 1, Cols - 1));
+end;
+
+procedure TTermParserTests.Process_ColouredEraseOnAlternateScreen_LeavesThePrimaryScreen;
+begin
+  FParser.Process(FilledScreen);
+  FParser.Process(Esc + '[?1049h');
+
+  FParser.Process(EraseDisplayInRed);
+  Assert.AreEqual('##########/##########/##########/##########/##########', CellMap);
+
+  FParser.Process(Esc + '[?1049l');
+  Assert.AreEqual('XXXXXXXXXX/XXXXXXXXXX/XXXXXXXXXX/XXXXXXXXXX/XXXXXXXXXX', CellMap);
 end;
 
 procedure TTermParserTests.Process_Sgr256ColorOutOfRange_IsIgnored;
