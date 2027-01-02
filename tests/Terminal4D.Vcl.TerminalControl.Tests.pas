@@ -3,9 +3,48 @@ unit Terminal4D.Vcl.TerminalControl.Tests;
 interface
 
 uses
-  DUnitX.TestFramework;
+  DUnitX.TestFramework,
+  Terminal4D.Core.Emulator,
+  Terminal4D.Vcl.TerminalControl;
 
 type
+  [TestFixture]
+  TTerminal4DScrollbackTests = class
+  private
+    FControl: TTerminal4DControl;
+    FScrollbackChangeCount: Integer;
+    FScrollbackPositionChangeCount: Integer;
+
+    procedure ScrollbackChanged(Sender: TObject);
+    procedure ScrollbackPositionChanged(Sender: TObject);
+    function Emulator: TTermEmulator;
+
+  public
+    [Setup]
+    procedure Setup;
+
+    [TearDown]
+    procedure TearDown;
+
+    [Test]
+    procedure ScrollbackCount_ReflectsHistory;
+
+    [Test]
+    procedure VisibleRowCount_MatchesEmulatorRows;
+
+    [Test]
+    procedure ScrollOffset_WithinHistory_UpdatesAndRaisesPositionChange;
+
+    [Test]
+    procedure ScrollOffset_BelowZero_ClampsToZero;
+
+    [Test]
+    procedure ScrollOffset_AboveHistory_ClampsToHistoryCount;
+
+    [Test]
+    procedure ScrollOffset_UnchangedValue_DoesNotRaisePositionChange;
+  end;
+
   [TestFixture]
   [Category('Integration')]
   TTerminal4DControlTests = class
@@ -18,6 +57,9 @@ type
 
     [Test]
     procedure OnData_MainThreadProcesses_ShowsAllOutput;
+
+    [Test]
+    procedure OnData_NewScrollbackLine_RaisesScrollbackChange;
   end;
 
 implementation
@@ -29,9 +71,7 @@ uses
   System.SyncObjs,
   System.Diagnostics,
   Winapi.Windows,
-  Terminal4D.Core.Emulator,
-  Terminal4D.ConPty,
-  Terminal4D.Vcl.TerminalControl;
+  Terminal4D.ConPty;
 
 type
   TTerminalHarness = class
@@ -49,8 +89,10 @@ type
     FRestarted: Boolean;
     FWriter: TThread;
     FLinesWritten: Integer;
+    FScrollbackChangeCount: Integer;
 
     procedure RestartOnTerminated(Sender: TObject);
+    procedure ScrollbackChanged(Sender: TObject);
     function ConPty: TTermConPty;
     function Emulator: TTermEmulator;
     function PrivateField(const FieldName: string): TObject;
@@ -63,11 +105,94 @@ type
     procedure QueueExitThenOutput(const Output: string);
     procedure WriteLinesFromOtherThread(const Count: Integer);
     procedure ProcessUntilAllLinesAreWritten;
+    procedure ResetScrollbackChangeCount;
     function ScreenContains(const Text: string): Boolean;
 
     property Restarted: Boolean read FRestarted;
     property LinesWritten: Integer read FLinesWritten;
   end;
+
+procedure TTerminal4DScrollbackTests.Setup;
+begin
+  FControl := TTerminal4DControl.CreateParented(HWND_MESSAGE);
+  FControl.SetBounds(0, 0, 800, 400);
+  FScrollbackChangeCount := 0;
+  FScrollbackPositionChangeCount := 0;
+  FControl.OnScrollbackChange := ScrollbackChanged;
+  FControl.OnScrollbackPositionChange := ScrollbackPositionChanged;
+end;
+
+procedure TTerminal4DScrollbackTests.TearDown;
+begin
+  FControl.Free;
+end;
+
+procedure TTerminal4DScrollbackTests.ScrollbackChanged(Sender: TObject);
+begin
+  Inc(FScrollbackChangeCount);
+end;
+
+procedure TTerminal4DScrollbackTests.ScrollbackPositionChanged(Sender: TObject);
+begin
+  Inc(FScrollbackPositionChangeCount);
+end;
+
+function TTerminal4DScrollbackTests.Emulator: TTermEmulator;
+begin
+  const Context = TRttiContext.Create;
+  const ControlType = Context.GetType(TTerminal4DControl);
+  const Field = ControlType.GetField('FEmulator');
+  Result := Field.GetValue(FControl).AsObject as TTermEmulator;
+end;
+
+procedure TTerminal4DScrollbackTests.ScrollbackCount_ReflectsHistory;
+begin
+  Emulator.ActiveBuffer.ScrollUp(2);
+
+  Assert.AreEqual(2, FControl.ScrollbackCount);
+end;
+
+procedure TTerminal4DScrollbackTests.VisibleRowCount_MatchesEmulatorRows;
+begin
+  Assert.AreEqual(Emulator.ActiveBuffer.Size.Rows, FControl.VisibleRowCount);
+end;
+
+procedure TTerminal4DScrollbackTests.ScrollOffset_WithinHistory_UpdatesAndRaisesPositionChange;
+begin
+  Emulator.ActiveBuffer.ScrollUp(2);
+  FControl.ScrollOffset := 1;
+
+  Assert.AreEqual(1, FControl.ScrollOffset);
+  Assert.AreEqual(1, FScrollbackPositionChangeCount);
+end;
+
+procedure TTerminal4DScrollbackTests.ScrollOffset_BelowZero_ClampsToZero;
+begin
+  Emulator.ActiveBuffer.ScrollUp(2);
+  FControl.ScrollOffset := -1;
+
+  Assert.AreEqual(0, FControl.ScrollOffset);
+  Assert.AreEqual(0, FScrollbackPositionChangeCount);
+end;
+
+procedure TTerminal4DScrollbackTests.ScrollOffset_AboveHistory_ClampsToHistoryCount;
+begin
+  Emulator.ActiveBuffer.ScrollUp(2);
+  FControl.ScrollOffset := 3;
+
+  Assert.AreEqual(2, FControl.ScrollOffset);
+  Assert.AreEqual(1, FScrollbackPositionChangeCount);
+end;
+
+procedure TTerminal4DScrollbackTests.ScrollOffset_UnchangedValue_DoesNotRaisePositionChange;
+begin
+  Emulator.ActiveBuffer.ScrollUp(2);
+  FControl.ScrollOffset := 1;
+  FControl.ScrollOffset := 1;
+
+  Assert.AreEqual(1, FControl.ScrollOffset);
+  Assert.AreEqual(1, FScrollbackPositionChangeCount);
+end;
 
 constructor TTerminalHarness.Create;
 begin
@@ -75,6 +200,7 @@ begin
   FControl := TTerminal4DControl.CreateParented(HWND_MESSAGE);
   FControl.SetBounds(0, 0, ControlWidth, ControlHeight);
   FControl.OnTerminated := RestartOnTerminated;
+  FControl.OnScrollbackChange := ScrollbackChanged;
 end;
 
 destructor TTerminalHarness.Destroy;
@@ -87,6 +213,16 @@ begin
     FWriter.Free;
   end;
   inherited Destroy;
+end;
+
+procedure TTerminalHarness.ScrollbackChanged(Sender: TObject);
+begin
+  Inc(FScrollbackChangeCount);
+end;
+
+procedure TTerminalHarness.ResetScrollbackChangeCount;
+begin
+  FScrollbackChangeCount := 0;
 end;
 
 procedure TTerminalHarness.Start;
@@ -255,6 +391,28 @@ begin
 
     Assert.IsTrue(Harness.ScreenContains('T4DLINE1.'), 'The first line did not reach the screen');
     Assert.IsTrue(Harness.ScreenContains('T4DLINE500.'), 'The last line did not reach the screen');
+  finally
+    Harness.Free;
+  end;
+end;
+
+procedure TTerminal4DControlTests.OnData_NewScrollbackLine_RaisesScrollbackChange;
+begin
+  if not TTermConPty.IsAvailable then
+    Exit;
+
+  const Harness = TTerminalHarness.Create;
+  try
+    Harness.Start;
+    Harness.WriteLinesFromOtherThread(40);
+    Harness.ProcessUntilAllLinesAreWritten;
+    Harness.ResetScrollbackChangeCount;
+
+    Harness.WriteLinesFromOtherThread(1);
+    Harness.ProcessUntilAllLinesAreWritten;
+
+    Assert.IsTrue(Harness.FScrollbackChangeCount > 0,
+      'New lines in the history did not raise OnScrollbackChange');
   finally
     Harness.Free;
   end;
