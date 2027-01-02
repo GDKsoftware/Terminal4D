@@ -37,6 +37,8 @@ type
     FCharWidth: Integer;
     FCharHeight: Integer;
     FScrollOffset: Integer;
+    FOnScrollbackChange: TNotifyEvent;
+    FOnScrollbackPositionChange: TNotifyEvent;
     FSelectionActive: Boolean;
     FHasSelection: Boolean;
     FSelectionAnchor: TTermPosition;
@@ -58,6 +60,11 @@ type
     procedure LetWaitingMessagesThrough;
     procedure HandleExit;
     procedure SnapToBottom;
+    procedure SetScrollOffset(const Value: Integer);
+    procedure NotifyScrollbackChange;
+    procedure NotifyScrollbackPositionChange;
+    function GetScrollbackCount: Integer;
+    function GetVisibleRowCount: Integer;
     function TopVirtualRow: Integer;
     function PositionFromPoint(const X: Integer; const Y: Integer): TTermPosition;
     procedure NormalizeSelection(out StartPos: TTermPosition; out EndPos: TTermPosition);
@@ -117,6 +124,16 @@ type
     procedure RefreshPalette;
 
     property FontSize: Integer read GetFontSize write SetFontSize;
+    { Scroll position and history length for synchronizing a host scrollbar. }
+    property ScrollbackCount: Integer read GetScrollbackCount;
+    /// <summary>Number of terminal rows currently visible.</summary>
+    property VisibleRowCount: Integer read GetVisibleRowCount;
+    /// <summary>Rows above the bottom of the scrollback view.</summary>
+    property ScrollOffset: Integer read FScrollOffset write SetScrollOffset;
+    /// <summary>Raised when the number of scrollback rows changes.</summary>
+    property OnScrollbackChange: TNotifyEvent read FOnScrollbackChange write FOnScrollbackChange;
+    /// <summary>Raised when the displayed scroll position changes.</summary>
+    property OnScrollbackPositionChange: TNotifyEvent read FOnScrollbackPositionChange write FOnScrollbackPositionChange;
     // NAME=VALUE pairs applied on top of the environment of this process when
     // Start launches the child. An empty value removes the variable for the
     // child. A change takes effect at the next Start.
@@ -184,6 +201,9 @@ begin
   FEnvironment := TStringList.Create;
   FCharWidth := 8;
   FCharHeight := 16;
+  FScrollOffset := 0;
+  FOnScrollbackChange := nil;
+  FOnScrollbackPositionChange := nil;
 end;
 
 destructor TTerminal4DControl.Destroy;
@@ -281,12 +301,18 @@ begin
   var Before := FEmulator.ActiveBuffer.ScrollbackCount;
   FParser.Process(Text);
 
+  var After := FEmulator.ActiveBuffer.ScrollbackCount;
   var IsScrolledBack := (FScrollOffset > 0);
   if IsScrolledBack then
   begin
-    var Added := FEmulator.ActiveBuffer.ScrollbackCount - Before;
-    FScrollOffset := Min(FScrollOffset + Added, FEmulator.ActiveBuffer.ScrollbackCount);
+    var Added := After - Before;
+    FScrollOffset := Min(FScrollOffset + Added, After);
   end;
+
+  if After <> Before then
+    NotifyScrollbackChange;
+  if IsScrolledBack then
+    NotifyScrollbackPositionChange;
 
   InvalidateChangedRows;
   LetWaitingMessagesThrough;
@@ -305,7 +331,7 @@ begin
   if PaintIsDue then
     FLastPaintPause := Tick;
 
-  if InputWaits or PaintIsDue then
+  if Assigned(FBacklog) and (InputWaits or PaintIsDue) then
     FBacklog.Pause;
 end;
 
@@ -329,11 +355,42 @@ end;
 
 procedure TTerminal4DControl.SnapToBottom;
 begin
-  if FScrollOffset <> 0 then
-  begin
-    FScrollOffset := 0;
-    Invalidate;
-  end;
+  ScrollOffset := 0;
+end;
+
+procedure TTerminal4DControl.SetScrollOffset(const Value: Integer);
+var
+  lNewValue: Integer;
+begin
+  lNewValue := EnsureRange(Value, 0, GetScrollbackCount);
+  if FScrollOffset = lNewValue then
+    Exit;
+
+  FScrollOffset := lNewValue;
+  Invalidate;
+  NotifyScrollbackPositionChange;
+end;
+
+procedure TTerminal4DControl.NotifyScrollbackChange;
+begin
+  if Assigned(FOnScrollbackChange) then
+    FOnScrollbackChange(Self);
+end;
+
+procedure TTerminal4DControl.NotifyScrollbackPositionChange;
+begin
+  if Assigned(FOnScrollbackPositionChange) then
+    FOnScrollbackPositionChange(Self);
+end;
+
+function TTerminal4DControl.GetScrollbackCount: Integer;
+begin
+  Result := FEmulator.ActiveBuffer.ScrollbackCount;
+end;
+
+function TTerminal4DControl.GetVisibleRowCount: Integer;
+begin
+  Result := VisibleRows;
 end;
 
 function TTerminal4DControl.TopVirtualRow: Integer;
@@ -808,12 +865,10 @@ begin
     Exit(True);
   end;
 
-  var Maximum := FEmulator.ActiveBuffer.ScrollbackCount;
   if WheelDelta > 0 then
-    FScrollOffset := Min(FScrollOffset + WheelLines, Maximum)
+    ScrollOffset := FScrollOffset + WheelLines
   else
-    FScrollOffset := Max(FScrollOffset - WheelLines, 0);
-  Invalidate;
+    ScrollOffset := FScrollOffset - WheelLines;
   Result := True;
 end;
 

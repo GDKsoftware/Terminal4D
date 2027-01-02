@@ -67,6 +67,8 @@ line to run something else, for example `Terminal4DDemo.exe cmd.exe`.
 | `SendToChild(Text)` | Sends text to the child as if it were typed, encoded as UTF-8 |
 | `TextBeforeCursor` | The text on the cursor's row, up to the cursor; tells the host where the child awaits input |
 | `FontSize` | Font size in points, limited to 6 to 48 |
+| `ScrollbackCount`, `VisibleRowCount`, `ScrollOffset` | Read the history size and visible rows; get or set the offset from the bottom of the history |
+| `OnScrollbackChange`, `OnScrollbackPositionChange` | Raised when the history grows or the visible history position changes |
 | `Environment` | `NAME=VALUE` pairs the next `Start` applies on top of the environment of your process; an empty value removes that variable for the child |
 | `RefreshPalette` | Repaints after `TTermPalette.Scheme` changed and reports the new scheme to the child |
 | `OnTerminated` | Raised on the main thread when the child process exits. Not raised after `Stop` |
